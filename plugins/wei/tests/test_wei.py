@@ -11,10 +11,14 @@ HOME = WORK / 'home'
 DATA = HOME / '.claude' / 'plugins' / 'data' / 'wei-nginx'
 
 
-def run(payload):
+# hooks.json 開對話時開幾個 hook（每個交一份）
+PARTS = 4
+
+
+def run(payload, *part):
     raw = payload.encode('utf-8') if isinstance(payload, str) else json.dumps(payload).encode('utf-8')
     env = {**os.environ, 'HOME': str(HOME), 'USERPROFILE': str(HOME), 'CLAUDE_PLUGIN_DATA': str(DATA)}
-    done = subprocess.run([sys.executable, '-B', str(HOOK)], input=raw, capture_output=True, env=env)
+    done = subprocess.run([sys.executable, '-B', str(HOOK), *part], input=raw, capture_output=True, env=env)
     return json.loads(done.stdout.decode('utf-8'))
 
 
@@ -29,14 +33,16 @@ class SessionStart(unittest.TestCase):
         (HOME / '.stress-runs' / 'asked.json').write_text('[]', encoding='utf-8')
         (DATA.parent / 'stress-nginx').mkdir(parents=True)
         (DATA.parent / 'stress-nginx' / 'asked.json').write_text('[]', encoding='utf-8')
-        (DATA.parent / 'ssot-nginx').mkdir(parents=True)
+        (DATA.parent / "stress-other-nginx").mkdir(parents=True)
+        (DATA.parent / "ssot-nginx").mkdir(parents=True)
         (DATA.parent / 'ssot-nginx' / 'knowledge.db').write_text('keep', encoding='utf-8')
 
     def test_gives_the_thinking_and_the_roles_file(self):
         output = run({'hook_event_name': 'SessionStart', 'source': 'startup'})
         self.assertEqual(output['hookSpecificOutput']['hookEventName'], 'SessionStart')
-        self.assertIn('劃線', context(output))
-        self.assertIn('偏離', context(output))
+        given = ''.join(self.given_parts())
+        for title in ('劃線：', '偏離：', '文本：'):
+            self.assertIn(TEXT['rule_sep'] + title, given)
         self.assertIn(str(DATA / TEXT['roles_file']), context(output))
         self.assertTrue(DATA.is_dir())
 
@@ -45,6 +51,29 @@ class SessionStart(unittest.TestCase):
         self.assertFalse((HOME / '.stress-runs').exists())
         self.assertFalse((DATA.parent / 'stress-nginx').exists())
         self.assertEqual((DATA.parent / 'ssot-nginx' / 'knowledge.db').read_text(encoding='utf-8'), 'keep')
+        self.assertTrue((DATA.parent / "stress-other-nginx").is_dir())
+
+    def given_parts(self):
+        # 每個 hook 交的那一份，多問一份確認後面沒有了
+        return [context(run({'hook_event_name': 'SessionStart', 'source': 'startup'}, str(part))) for part in range(PARTS + 1)]
+
+    def test_gives_every_rule_once(self):
+        # rules/ 底下每一條規則的原文都交出去，一條不切開、只交一次；PLAN 不交；第 0 份開頭是時間點
+        given = self.given_parts()
+        rules = [path.read_text(encoding='utf-8').strip() for path in sorted((ROOT / TEXT['rules_dir']).glob('*.md'))]
+        titles = [rule.split('：', 1)[0] for rule in rules]
+        for title in ('劃線', '對撞', '偏離', '回覆', '文本', '專案結構', '資料庫設計', '程式寫法'):
+            self.assertIn(title, titles)
+        for rule in rules:
+            self.assertEqual(sum(rule in part for part in given), 1, rule[:20])
+        self.assertNotIn('執行：怎麼開', ''.join(given))
+        self.assertNotIn('舊版：', ''.join(given))
+        self.assertNotIn('{{', ''.join(given))
+        self.assertTrue(given[0].startswith('wei：'))
+        self.assertIn('wei:run', given[0])
+        self.assertTrue(all(part.startswith(TEXT['part_head']) for part in filter(None, given[1:])))
+        # 沒帶數字的是第 0 份
+        self.assertEqual(run({'hook_event_name': 'SessionStart', 'source': 'startup'}), run({'hook_event_name': 'SessionStart', 'source': 'startup'}, '0'))
 
     def test_runs_again_when_nothing_is_left(self):
         run({'hook_event_name': 'SessionStart', 'source': 'startup'})
@@ -52,24 +81,71 @@ class SessionStart(unittest.TestCase):
         self.assertIn('劃線', context(output))
 
     def test_stays_under_the_context_limit(self):
-        # Claude Code 收 additionalContext 最多 10,000 字，超過只給路徑和預覽
-        self.assertLess(len(context(run({'hook_event_name': 'SessionStart', 'source': 'startup'}))), 10000)
+        # Claude Code 每個 hook 的 additionalContext 最多 10,000 字，超過只給路徑和預覽；hooks.json 開幾個 hook，就最多分幾份
+        given = self.given_parts()
+        for part in given:
+            self.assertLess(len(part), 10000)
+        self.assertEqual(given[PARTS], '')
 
 
 class Reminders(unittest.TestCase):
+    def setUp(self):
+        (DATA / TEXT["reminded_file"]).unlink(missing_ok=True)
+
     def test_plan_approved(self):
-        output = run({'hook_event_name': 'PostToolUse', 'tool_name': 'ExitPlanMode', 'tool_input': {}})
+        output = run({"hook_event_name": "PostToolUse", "tool_name": "ExitPlanMode", "tool_input": {}, "session_id": "approved"})
         self.assertEqual(context(output), TEXT['plan_reminder'])
 
     def test_plan_file_written_any_path_style(self):
         for path in ('D:\\work\\app\\PLAN.md', '/home/u/app/PLAN.md', 'PLAN.md'):
             for tool in ('Write', 'Edit'):
-                output = run({'hook_event_name': 'PostToolUse', 'tool_name': tool, 'tool_input': {'file_path': path}})
+                output = run({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": {"file_path": path}, "session_id": tool + path})
                 self.assertEqual(context(output), TEXT['plan_reminder'], (tool, path))
 
+    def test_rule_written(self):
+        # 改 wei 的規則（wei/rules/ 底下的 .md）也算計畫定下來
+        for path in ('D:\\Private_project\\nginx\\plugins\\wei\\rules\\writing.md', '/home/u/nginx/plugins/wei/rules/new-rule.md'):
+            output = run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': path}, 'session_id': 'R' + path})
+            self.assertEqual(context(output), TEXT['plan_reminder'], path)
+
     def test_other_files_are_quiet(self):
-        for path in ('D:\\work\\app\\README.md', '/home/u/PLAN.md.bak', '/home/u/MYPLAN.md'):
+        for path in ('D:\\work\\app\\README.md', '/home/u/PLAN.md.bak', '/home/u/MYPLAN.md', '/home/u/app/rules/a.md', '/home/u/wei/rules/a.txt'):
             self.assertEqual(run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': path}}), {})
+
+    def test_plan_reminded_once_per_sentence(self):
+        # 使用者送出一句話之後，「計畫定下來」只提醒一次；plan 模式核准和寫入 PLAN.md 合起來算；下一句話、對話結束才重新算
+        write = {'hook_event_name': 'PostToolUse', 'tool_name': 'Edit', 'tool_input': {'file_path': 'D:\\w\\PLAN.md'}, 'session_id': 'S1'}
+        approve = {'hook_event_name': 'PostToolUse', 'tool_name': 'ExitPlanMode', 'tool_input': {}, 'session_id': 'S1'}
+        self.assertEqual(context(run(write)), TEXT['plan_reminder'])
+        self.assertEqual(run(write), {})
+        self.assertEqual(run(approve), {})
+        self.assertEqual(context(run(dict(write, session_id='S2'))), TEXT['plan_reminder'])
+        self.assertEqual(run({'hook_event_name': 'UserPromptSubmit', 'session_id': 'S1', 'prompt': '照這樣改'}), {})
+        self.assertEqual(context(run(write)), TEXT['plan_reminder'])
+        self.assertEqual(run(dict(write, session_id='S2')), {})
+        self.assertEqual(run({'hook_event_name': 'SessionEnd', 'session_id': 'S2'}), {})
+        self.assertEqual(context(run(dict(write, session_id='S2'))), TEXT['plan_reminder'])
+
+    def test_sub_ai_notice_is_not_a_new_sentence(self):
+        # 子 AI 背景做完時，Claude Code 把通知當成一句話送進來（實際跑時看到的）；那不是使用者打的字，不重新算
+        write = {'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': 'PLAN.md'}, 'session_id': 'S5'}
+        notice = '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>'
+        self.assertEqual(context(run(write)), TEXT['plan_reminder'])
+        self.assertEqual(run({'hook_event_name': 'UserPromptSubmit', 'session_id': 'S5', 'prompt': notice}), {})
+        self.assertEqual(run(write), {})
+        self.assertEqual(run({'hook_event_name': 'UserPromptSubmit', 'session_id': 'S5', 'prompt': notice + '\n好，繼續'}), {})
+        self.assertEqual(context(run(write)), TEXT['plan_reminder'])
+
+    def test_failures_are_not_limited(self):
+        failure = {'hook_event_name': 'PostToolUseFailure', 'tool_name': 'Bash', 'error': 'Exit code 1', 'is_interrupt': False, 'session_id': 'S3'}
+        self.assertEqual(context(run(failure)), TEXT['failure_reminder'])
+        self.assertEqual(context(run(failure)), TEXT['failure_reminder'])
+
+    def test_broken_record_still_reminds(self):
+        DATA.mkdir(parents=True, exist_ok=True)
+        (DATA / TEXT['reminded_file']).write_text('not json', encoding='utf-8')
+        write = {'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': 'PLAN.md'}, 'session_id': 'S4'}
+        self.assertEqual(context(run(write)), TEXT['plan_reminder'])
 
     def test_tool_failure(self):
         output = run({'hook_event_name': 'PostToolUseFailure', 'tool_name': 'Bash', 'tool_input': {'command': 'npm test'},
@@ -100,13 +176,17 @@ def frontmatter(path):
 class Declarations(unittest.TestCase):
     def test_hooks_point_at_the_script(self):
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
-        self.assertEqual(set(hooks), {'SessionStart', 'PostToolUse', 'PostToolUseFailure'})
+        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "SessionEnd", "PostToolUse", "PostToolUseFailure"})
         for event in hooks.values():
             for group in event:
                 for hook in group['hooks']:
                     self.assertEqual(hook['command'], '${user_config.python}')
-                    self.assertEqual(hook['args'], ['-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py'])
+                    self.assertEqual(hook['args'][:2], ['-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py'])
         self.assertEqual(hooks['PostToolUse'][0]['matcher'], '^ExitPlanMode$|^Write$|^Edit$')
+
+    def test_session_start_has_one_hook_per_part(self):
+        hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']['SessionStart'][0]['hooks']
+        self.assertEqual([hook['args'] for hook in hooks], [['-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py', str(part)] for part in range(PARTS)])
 
     def test_plugin_json(self):
         plugin = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))
@@ -130,6 +210,14 @@ class Declarations(unittest.TestCase):
         self.assertEqual(frontmatter(ROOT / 'skills' / 'run' / 'SKILL.md')['name'], 'run')
         self.assertIn('wei:finder', skill)
         self.assertIn('wei:role', skill)
+
+    def test_rule_file_names(self):
+        # 使用者的規則：檔名用英文小寫、單字之間用 -，不用中文，也不用只拿來排序的編號；每條規則第一行是「名稱：目的」
+        for path in (ROOT / TEXT['rules_dir']).iterdir():
+            self.assertRegex(path.name, r'^[a-z]+(-[a-z]+)*\.md$')
+            # 一條規則自己要裝得進一份
+            self.assertLessEqual(len(TEXT['part_head'] + TEXT['rule_sep'] + path.read_text(encoding='utf-8').strip()), TEXT['part_limit'], path.name)
+            self.assertRegex(path.read_text(encoding='utf-8').splitlines()[0], r'^[^*\s][^：]*：.+')
 
     def test_no_old_words(self):
         # 舊 stress 從 egm 帶進來的說法不用
