@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "hardskill-knowledge": {
+      "command": "${user_config.python}",
+      "args": [
+        "-B",
+        "${CLAUDE_PLUGIN_ROOT}/hooks/mcp.py"
+      ]
+    }
+  }
+}

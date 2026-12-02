@@ -1,0 +1,18 @@
+{
+  "name": "ssot",
+  "displayName": "Single Source of Truth (SSOT)",
+  "version": "0.3.0",
+  "description": "SSOT（Single Source of Truth，以前叫 knowledge）：記住你在對話裡定下來的事實、決定、偏好，一件事只存一條，變了就改寫那一條。你之後講到相關的事，程式自動把那些知識交給 Claude，你不用重講；讀改檔案前也給綁在那個檔上的知識。會花額度（每一輪結束時背景 AI 通常跑一到兩次、最多三次，用 sonnet）。",
+  "author": {
+    "name": "RuanLuojie"
+  },
+  "userConfig": {
+    "python": {
+      "type": "string",
+      "title": "Python 指令",
+      "description": "啟動 Python 的指令名稱或完整路徑，一定要填（沒填的話所有 hook 都會失敗）。macOS、Linux 填 python3；Windows 填 python 或 py（或 python.exe 的完整路徑）。",
+      "required": true,
+      "default": "python3"
+    }
+  }
+}

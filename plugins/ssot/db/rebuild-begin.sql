@@ -1,0 +1,24 @@
+-- 重建表的第一段（升級時表上的 CHECK 要改才用）：拿掉 view、觸發器、索引，舊表改名（接著 knowledge.sql 建新表）
+PRAGMA foreign_keys=OFF;
+BEGIN;
+DROP VIEW IF EXISTS vw_knowledge;
+DROP TRIGGER IF EXISTS knowledge_points_to_item;
+DROP TRIGGER IF EXISTS knowledge_no_cycle;
+DROP TRIGGER IF EXISTS knowledge_link_added;
+DROP TRIGGER IF EXISTS knowledge_link_removed;
+DROP TRIGGER IF EXISTS knowledge_fts_added;
+DROP TRIGGER IF EXISTS knowledge_fts_changed;
+DROP TRIGGER IF EXISTS knowledge_fts_removed;
+DROP INDEX IF EXISTS knowledge_name;
+DROP INDEX IF EXISTS knowledge_uses;
+DROP INDEX IF EXISTS knowledge_file;
+DROP INDEX IF EXISTS knowledge_job;
+DROP INDEX IF EXISTS knowledge_path;
+DROP INDEX IF EXISTS knowledge_trail;
+DROP INDEX IF EXISTS knowledge_target;
+DROP INDEX IF EXISTS knowledge_item;
+DROP INDEX IF EXISTS knowledge_alias;
+DROP INDEX IF EXISTS knowledge_cue;
+DROP INDEX IF EXISTS knowledge_terms;
+DROP INDEX IF EXISTS knowledge_told;
+ALTER TABLE knowledge RENAME TO knowledge_old;
