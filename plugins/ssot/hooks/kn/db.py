@@ -284,12 +284,16 @@ def never_cut(connection):
         AND NOT EXISTS (SELECT 1 FROM vw_knowledge t WHERE t.type = 'terms' AND t.item_id = k.id) ORDER BY k.id''', (KIND_LIST,)))
 
 def set_terms(connection, item_id, version, stamp, terms):
-    # 這條知識切好的詞整份換掉：一個詞一列；一個詞都沒有就存一列空的，表示切過了
+    # 這條知識切好的詞整份換掉：一個詞一列；一個詞都沒有就存一列空的，表示切過了。
+    # 刪舊的和寫新的在同一個交易裡：背景工作和你送出的一句話同時切同一條時，後到的要等先到的寫完才開始，兩邊的詞不會疊在一起
+    # （連線是每一句自己寫進去的模式，不包起來的話，兩支會各刪一次再各寫一次，第二支寫的時候撞到唯一索引，那一句就拿不到知識）
     at = edge.now()
-    connection.execute("DELETE FROM knowledge WHERE type = 'terms' AND item_id = ?", (item_id,))
     words = [*sorted(set(terms)), *[''][:int(not terms)]]
+    connection.execute('BEGIN IMMEDIATE')
+    connection.execute("DELETE FROM knowledge WHERE type = 'terms' AND item_id = ?", (item_id,))
     connection.executemany("INSERT INTO knowledge (type, item_id, version, reason, content, created_at, updated_at) VALUES ('terms', ?, ?, ?, ?, ?, ?)",
                            [(item_id, version, stamp, word, at, at) for word in words])
+    connection.execute('COMMIT')
 
 def holders(connection, words):
     # 含有這些詞的知識：{編號: {它有的那幾個詞}}；照索引找，只碰含有這些詞的知識

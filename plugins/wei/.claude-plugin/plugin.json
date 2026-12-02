@@ -1,7 +1,7 @@
 {
   "name": "wei",
   "displayName": "wei（唯、為、way）",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "wei：照作者的思維做事。平常做事時，Claude 照劃線（一件事出現兩個答案就還不是根本，追到只剩一個）和偏離（做的事要對得上目的）去想；計畫定下來、工具執行失敗時，開沒有對話記憶的子 AI 從不同角色的位置對撞，找出唯一的根本。會花額度（對撞時開子 AI，用 sonnet）。",
   "author": {
     "name": "RuanLuojie",
