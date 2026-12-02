@@ -1,6 +1,6 @@
 {
-  "name": "hardskill",
-  "description": "hardskill 的外掛市集：一個功能一個外掛，只裝要的。目前有 ssot（Single Source of Truth：把對話得出的事實、決定、偏好整理成一件事一條，變了就改寫）和 stress（壓力測試：照 thinking 的思考過程，開一群沒有記憶的金魚互相撞，找出唯一的問題點和根本）。",
+  "name": "nginx",
+  "description": "nginx 的外掛市集：一個功能一個外掛，只裝要的。目前有 ssot（Single Source of Truth：把對話得出的事實、決定、偏好整理成一件事一條，變了就改寫）和 stress（壓力測試：照 thinking 的思考過程，開一群沒有記憶的金魚互相撞，找出唯一的問題點和根本）。",
   "owner": {
     "name": "RuanLuojie"
   },
@@ -8,15 +8,12 @@
     {
       "name": "ssot",
       "source": "./plugins/ssot",
-      "description": "SSOT（Single Source of Truth）：記住你在對話裡定下來的事實、決定、偏好，一件事只存一條，變了就改寫那一條。你之後講到相關的事，程式自動把那些知識交給 Claude，你不用重講；讀改檔案前也給綁在那個檔上的知識。會花額度（每一輪結束時背景 AI 通常跑一到兩次、最多三次，用 sonnet）。"
+      "description": "SSOT（Single Source of Truth）：記住你在對話裡定下來的事實、決定、偏好，一件事只存一條，變了就改寫那一條。你之後講到相關的事，程式自動把那些知識交給 Claude，你不用重講；讀改檔案前也給綁在那個檔上的知識。會花額度（對話壓縮前、結束時，背景 AI 整理一次那一段對話；模型可以在外掛選項 model 選，沒選用 sonnet）。"
     },
     {
       "name": "stress",
       "source": "./plugins/stress",
       "description": "壓力測試：照 thinking 的思考過程，開一群沒有對話記憶的金魚，把你要看的東西（計畫、文件、程式、回覆）從多個方向推到極端、互相撞，找出唯一的問題點和它的根本。不用自己打指令：計畫定下來、推上去之前，Claude 會先問你要不要跑、大概花多少，你說好才跑；也可以自己打 /stress:run。會開幾十隻金魚，很花額度。"
     }
-  ],
-  "renames": {
-    "knowledge": "ssot"
-  }
+  ]
 }

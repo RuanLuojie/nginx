@@ -6,7 +6,7 @@ def place(variable, default):
     return next(filter(str.strip, [os.environ.get(variable, ''), default]))
 
 ROOT = pathlib.Path(place('CLAUDE_PLUGIN_ROOT', str(pathlib.Path(__file__).resolve().parents[2])))
-DATA = pathlib.Path(place('CLAUDE_PLUGIN_DATA', str(pathlib.Path(tempfile.gettempdir()) / 'hardskill-knowledge-data')))
+DATA = pathlib.Path(place('CLAUDE_PLUGIN_DATA', str(pathlib.Path(tempfile.gettempdir()) / 'ssot-data')))
 TEXT = ROOT / 'text'
 config = json.loads((TEXT / 'config.json').read_text(encoding='utf-8'))['knowledge']
 LIMITS = config['limits']

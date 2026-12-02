@@ -1,8 +1,7 @@
 -- knowledge 表的觸發器（要在 vw_knowledge 之後建：防止 uses 繞成環要查它）
--- item_id、target_id 只能指向知識（fact、decision、preference）；told 的 item_id 只能指向 job
+-- item_id、target_id 只能指向知識（fact、decision、preference）
 CREATE TRIGGER IF NOT EXISTS knowledge_points_to_item BEFORE INSERT ON knowledge
-WHEN (NEW.item_id IS NOT NULL AND (SELECT type FROM knowledge WHERE id = NEW.item_id) NOT IN
-       (SELECT value FROM json_each(CASE NEW.type WHEN 'told' THEN '["job"]' ELSE '["fact", "decision", "preference"]' END)))
+WHEN (NEW.item_id IS NOT NULL AND (SELECT type FROM knowledge WHERE id = NEW.item_id) NOT IN ('fact', 'decision', 'preference'))
   OR (NEW.target_id IS NOT NULL AND (SELECT type FROM knowledge WHERE id = NEW.target_id) NOT IN ('fact', 'decision', 'preference'))
 BEGIN SELECT RAISE(ABORT, 'not_knowledge'); END;
 

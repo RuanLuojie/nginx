@@ -25,14 +25,15 @@ SSOT 就是照這個做：
 
 裝好就會自己動，不用下指令。
 
-**寫：每一輪對話結束時**
-* 一個背景 AI 看這一輪你說了什麼、Claude 回了什麼，再看已經存的相關知識，決定要新增、改寫還是刪掉哪幾條。
+**寫：對話快要忘掉的時候（對話被壓縮前、對話結束或 `/clear`）**
+* 一個背景 AI 看這一段對話裡你說了什麼、Claude 回了什麼，再看已經存的相關知識，決定要新增、改寫還是刪掉哪幾條。同一段對話裡，Claude 本來就記得剛講過的事，所以不用每一輪都寫。
+* 每段對話記得哪幾段已經寫成，下次只整理還沒寫成的地方：新說的話，和之前被擋、沒寫成的那一塊；寫成的不會再交給背景 AI。程式被強制關掉、沒整理到的，下次開新對話時會補整理（只補裝好之後開過的對話）。從舊版升上來時，舊版已經整理過的每一輪也照樣算寫成，不會從頭再整理。
 * 只寫已經定下來的三種：
   * 事實，例：「服務埠用 9090」；
   * 決定和它的理由，例：「資料庫用 PostgreSQL，因為要用 RLS」；
   * 你的偏好，例：「回覆用繁體中文」。
 * 不寫的只有這幾種：還在討論的、你說「如果」「假設」「先不要」「之後再說」的、Claude 自己提的建議但你還沒同意的。
-* 你說的話加上 Claude 的回覆不到 20 個字、而且沒有讀改任何檔案的一輪，會跳過，不花額度。例：你只說「好」，Claude 回「收到」。
+* 很短的話也會整理：「注意不要用簡體中文」是一條規定，你回「好」也可能是在同意 Claude 的提議。
 
 **給：你送出一句話時、Claude 讀改檔案前**
 * 你送出一句話時，程式找出你在講哪個東西、問的是哪一點，把相關的知識交給 Claude。這一步是程式算的，不用 AI。
@@ -45,16 +46,16 @@ SSOT 就是照這個做：
 
 在終端機（Windows 用 PowerShell 或命令提示字元）依序輸入：
 
-1. 把 hardskill 市集加進 Claude Code。不確定加過沒有，先輸入 `claude plugin marketplace list`，看得到 `hardskill` 就跳過這一步：
+1. 把 nginx 市集加進 Claude Code。不確定加過沒有，先輸入 `claude plugin marketplace list`，看得到 `nginx` 就跳過這一步：
 
    ```
-   claude plugin marketplace add RuanLuojie/hardskill
+   claude plugin marketplace add RuanLuojie/nginx
    ```
 
 2. 安裝，並告訴它 Python 的指令：
 
    ```
-   claude plugin install ssot@hardskill --config python=python3
+   claude plugin install ssot@nginx --config python=python3
    ```
 
    * macOS、Linux 用 `python3`。輸入 `python3 --version`，看得到版本就對了。
@@ -63,7 +64,7 @@ SSOT 就是照這個做：
 
 3. 重新開一個對話，或在開著的對話輸入 `/reload-plugins`。
 
-確認裝好了：輸入 `claude plugin list`，看得到 `ssot@hardskill`。
+確認裝好了：輸入 `claude plugin list`，看得到 `ssot@nginx`。
 
 需要的東西：電腦上有 Python 3。Windows 安裝 Python 時要勾「Add python.exe to PATH」。
 
@@ -71,18 +72,17 @@ SSOT 就是照這個做：
 
 | 想做什麼 | 怎麼做 |
 |---|---|
-| 刪掉一條寫錯的知識 | 在對話輸入 `/ssot:forget 編號`，例：`/ssot:forget 7`。直接刪，不經過 Claude。編號可以請 Claude 告訴你（它拿到的每條知識前面都有 `#編號`） |
+| 改掉寫錯的知識 | 直接在對話裡說哪裡不對，例：「那個不對，Python 是裝在 Docker 裡」。這段對話 Claude 會以你說的為準；整理這段對話時，那條知識會被改寫或刪掉 |
 | 看某一條知識 | 請 Claude 用 `knowledge_get` 取，例：「用 knowledge_get 取公司報表的知識」 |
 | 救回被改錯的知識 | 見下一節的「救回被改錯的知識」 |
-| 改 Python 指令 | 在對話輸入 `/plugin configure ssot@hardskill`，改「Python 指令」那一格 |
-
-**有一輪沒寫進去時**：例如背景 AI 被模型的安全機制擋下。你送出下一句話時，Claude 會在回覆開頭告訴你，同一段對話只說一次。要的話，把那一輪的重點再說一次就好。
+| 改 Python 指令 | 在對話輸入 `/plugin configure ssot@nginx`，改「Python 指令」那一格 |
+| 換背景 AI 的模型 | 在對話輸入 `/plugin configure ssot@nginx`，在「背景 AI 的模型」填 `haiku`、`sonnet` 或 `opus`；不填、或填了不存在的模型，就用 `sonnet` |
 
 ## 5. 資料放在哪裡
 
 資料資料夾：
-* macOS、Linux：`~/.claude/plugins/data/ssot-hardskill/`
-* Windows：`C:\Users\你的帳號\.claude\plugins\data\ssot-hardskill\`
+* macOS、Linux：`~/.claude/plugins/data/ssot-nginx/`
+* Windows：`C:\Users\你的帳號\.claude\plugins\data\ssot-nginx\`
 
 裡面有：
 
@@ -90,7 +90,7 @@ SSOT 就是照這個做：
 |---|---|
 | `knowledge.db` | 知識資料庫 |
 | `knowledge.log` | 背景工作的紀錄。知識一直沒寫進去時，先看這裡 |
-| `backup/` | 備份。每天第一次跑背景工作時備份一份，檔名是 `knowledge-日期.db`（例：`knowledge-2026-11-28.db`），留最近 7 份（沒有對話的日子不備份，所以可能跨超過 7 天）。另外，升級資料庫前會多備份一份（例：`knowledge-before-v4.db`），不算在 7 份裡，也不會被刪 |
+| `backup/` | 備份。每天第一次跑背景工作時備份一份，檔名是 `knowledge-日期.db`（例：`knowledge-2026-11-28.db`），留最近 7 份（沒有對話的日子不備份，所以可能跨超過 7 天）。另外，升級資料庫前會多備份一份（例：`knowledge-before-v5.db`），不算在 7 份裡，等每天的備份換過一輪就自動刪掉。備份沒做成就不升級 |
 
 **救回被改錯的知識**：把整個資料庫換回某一天的備份。那一天之後寫的知識會一起不見。
 1. 把 Claude Code 全部關掉（包含電腦版），再等背景工作結束：打開資料資料夾的 `knowledge.log`，隔一會兒再看一次，最後一行沒有變，就是結束了。
@@ -98,20 +98,20 @@ SSOT 就是照這個做：
 3. 把 `backup/` 裡那一天的檔（例：`knowledge-2026-11-28.db`）複製到資料資料夾，改名成 `knowledge.db`。
 4. 重新開 Claude Code。
 
-**移除時資料會被刪掉**：`claude plugin uninstall ssot@hardskill` 預設會連資料資料夾一起刪，知識和備份都會不見。想留著，後面加 `--keep-data`：`claude plugin uninstall ssot@hardskill --keep-data`。`--keep-data` 只留資料，Python 指令還是會被清掉，之後重裝要再帶一次 `--config python=…`。只是暫時不用的話，改用 `claude plugin disable ssot@hardskill`，資料不會動。
+**移除時資料會被刪掉**：`claude plugin uninstall ssot@nginx` 預設會連資料資料夾一起刪，知識和備份都會不見。想留著，後面加 `--keep-data`：`claude plugin uninstall ssot@nginx --keep-data`。`--keep-data` 只留資料，Python 指令還是會被清掉，之後重裝要再帶一次 `--config python=…`。只是暫時不用的話，改用 `claude plugin disable ssot@nginx`，資料不會動。
 
 ## 6. 會花多少額度
 
 * **給知識**：不花。全部是程式算的。
-* **寫知識**：每一輪結束時，背景 AI（sonnet）通常跑一到兩次，最多三次：
-  * 一次寫知識；
-  * 有幾條被資料庫擋下時（例：格式不對），帶著原因再問一次；
-  * 有寫到知識時，再一次替它多寫幾句你之後可能怎麼講到它，讓之後找得到。
+* **寫知識**：每段對話壓縮前、結束時，背景 AI（sonnet）整理一次這一段：
+  * 一次寫知識，連同關鍵詞和你之後可能怎麼講到它的說法；
+  * 有幾條被資料庫擋下時（例：和已經有的同名），帶著原因再問；被擋的數量不再減少就停；
+  * 一段太長讀不下、或被安全機制擋下時，切成兩半各問一次（切到找出問題的那一輪為止）。
 * 背景 AI 用的是你自己的 Claude 帳號。
 
 ## 7. 要知道的限制
 
 * 知識是全域的，不分專案。每條知識放在它真正在講的那個東西底下，由背景 AI 決定。例：你在做列印程式時講到 POS 的設定檔，這條會放在「POS」底下（講的是它的設定檔），不會放在「列印程式」底下。
 * 知識是背景 AI 從對話整理的，可能寫錯或過時。跟現在的程式或你剛說的不一致時，Claude 會以現在的為準。
-* 背景 AI 用的 Sonnet 5.5 帶有安全機制，某些內容會被擋下，那一輪就不會寫進去。被擋時會照第 4 節的說法告訴你。
-* 被擋的那段對話如果之後沒再送出任何一句，就不會告訴你。
+* 背景 AI 用的 Sonnet 5.5、Opus 5.5 帶有安全機制，正常的對話也可能被擋下。被擋時程式會把那一段對半切開，找出被擋的那一輪，其他照寫；被擋的那一輪原封不動交給官方指定的備援模型重跑（Sonnet 5.5 → Sonnet 5、Opus 5.5 → Opus 5）。Haiku 5.5 官方沒有備援模型；備援也被擋的那一輪，下次整理時會再試一次。整個過程不會打斷你。
+* 知識要等那段對話壓縮或結束後才寫進去。同時開兩段對話時，這段剛定的事，另一段要等這段整理完才拿得到。

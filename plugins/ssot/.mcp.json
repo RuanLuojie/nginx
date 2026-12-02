@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "hardskill-knowledge": {
+    "ssot-knowledge": {
       "command": "${user_config.python}",
       "args": [
         "-B",

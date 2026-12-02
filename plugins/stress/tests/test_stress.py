@@ -130,7 +130,7 @@ class Remind(unittest.TestCase):
 
 
 class NoBranches(unittest.TestCase):
-    # 使用者的規則：hardskill 自己寫的程式不用 if、三元運算式、try、match、and/or；一個判斷寫成一張表
+    # 使用者的規則：nginx 自己寫的程式不用 if、三元運算式、try、match、and/or；一個判斷寫成一張表
     def test_no_branch_syntax(self):
         found = []
         for path in [*(ROOT / 'scripts').glob('*.py'), *(ROOT / 'hooks').glob('*.py'), *(REPO / 'tools').glob('*.py')]:

@@ -1,4 +1,4 @@
-# 提醒 Claude 在兩個時間點先問使用者要不要跑 stress（Q38）：
+# 提醒 Claude 在兩個時間點先問使用者要不要跑 stress：
 # 1. 計畫定下來（使用者核准 plan，ExitPlanMode 之後）：把提醒加進 Claude 看得到的內容。
 # 2. 要推上去之前（Bash 裡的 git push）：同一個對話、同一個 commit 第一次推時擋下，理由寫給 Claude：先問使用者。
 #    使用者回答後 Claude 再推一次，就不再擋（記在外掛的資料資料夾裡）。

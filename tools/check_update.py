@@ -17,7 +17,7 @@ parser.add_argument('--keep', action='store_true', help='跑完不刪暫存資�
 ARGS = parser.parse_args()
 
 CLAUDE = {None: 'claude'}.get(shutil.which('claude'), shutil.which('claude'))
-WORK = Path(tempfile.mkdtemp(prefix='hardskill-update-'))
+WORK = Path(tempfile.mkdtemp(prefix='nginx-update-'))
 HOME, MARKET = WORK / 'home', WORK / 'market'
 HOME.mkdir()
 DROP = ('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_REMOTE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET',
@@ -64,20 +64,20 @@ def folders():
 report = {}
 fill_market(old_market)
 report['舊版：加市集'] = claude('plugin', 'marketplace', 'add', str(MARKET))
-install = ['plugin', 'install', '%s@hardskill' % ARGS.plugin] + [part for value in ARGS.config for part in ('--config', value)]
+install = ['plugin', 'install', '%s@nginx' % ARGS.plugin] + [part for value in ARGS.config for part in ('--config', value)]
 report['舊版：安裝'] = claude(*install)
 report['舊版：開一次對話'] = session()
 report['舊版：資料資料夾'] = folders()
 [(DATA / name / 'MARKER').write_text('舊版留下的資料', encoding='utf-8') for name in folders()]
 fill_market(new_market)
-report['新版：更新市集'] = claude('plugin', 'marketplace', 'update', 'hardskill')
+report['新版：更新市集'] = claude('plugin', 'marketplace', 'update', 'nginx')
 report['新版：開一次對話'] = session()
 report['新版：外掛清單'] = claude('plugin', 'list')
 report['新版：設定'] = settings()
 report['新版：資料資料夾'] = folders()
 enabled_keys = settings()['enabledPlugins']
-enabled = [key.split('@')[0] for key, on in filter(lambda item: all((item[1], item[0].endswith('@hardskill'))), enabled_keys.items())]
-reading = {name: 'MARKER' in folders().get('%s-hardskill' % name, []) for name in enabled}
+enabled = [key.split('@')[0] for key, on in filter(lambda item: all((item[1], item[0].endswith('@nginx'))), enabled_keys.items())]
+reading = {name: 'MARKER' in folders().get('%s-nginx' % name, []) for name in enabled}
 report['結果：新版讀的資料資料夾裡有舊資料'] = reading
 had_data = bool(report['舊版：資料資料夾'])
 # 判斷：舊版有沒有建資料資料夾 → 有就要新版讀得到舊資料；沒有就沒有資料要接

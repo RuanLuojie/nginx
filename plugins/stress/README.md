@@ -39,10 +39,10 @@ stress 是壓力測試：它照 thinking 的思考過程，開一群沒有對話
 在終端機輸入：
 
 ```
-claude plugin install stress@hardskill
+claude plugin install stress@nginx
 ```
 
-還沒加 hardskill 市集的話，先輸入 `claude plugin marketplace add RuanLuojie/hardskill`。
+還沒加 nginx 市集的話，先輸入 `claude plugin marketplace add RuanLuojie/nginx`。
 
 ## 3. 怎麼用
 

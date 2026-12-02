@@ -1,5 +1,5 @@
 # 知識資料庫（DATA/knowledge.db）：建表、升級，和 hook、背景工作、MCP 工具共用的每一句 SQL；讀取只查 vw_knowledge，寫入走表
-import json, math, re, unicodedata
+import itertools, json, re, unicodedata
 
 from . import edge, text
 
@@ -7,69 +7,75 @@ PATH = text.DATA / 'knowledge.db'
 DB = text.ROOT / 'db'
 KINDS = text.config['kinds']
 KIND_LIST = json.dumps(KINDS)
-VERSION = 4
-
-def _create(connection):
-    # 照 db/init.sql 寫的順序跑每一支結構檔
-    [connection.executescript((DB / name).read_text(encoding='utf-8')) for name in re.findall(r'^\.read (\S+)', (DB / 'init.sql').read_text(encoding='utf-8'), re.M)]
+VERSION = 5
 
 def _script(name):
-    # 一支 .sql 照它裡面寫的 .read 順序串成一支（升級要在同一個交易裡跑完）
+    # 一支 .sql 照它裡面寫的 .read 順序串成一支
     return '\n'.join((DB / part).read_text(encoding='utf-8') for part in re.findall(r'^\.read (\S+)', (DB / name).read_text(encoding='utf-8'), re.M))
 
-def _rebuild(after):
-    # 表上的 CHECK 要改時，照 db/upgrade-<after>.sql 重建表；先備份。第 3 版多了找知識用的 name、keyword、say、terms，第 4 版多了 told
-    def step(connection):
-        edge.backup(connection, text.DATA / 'backup' / ('knowledge-before-v%d.db' % after))
-        connection.executescript(_script('upgrade-%d.sql' % after))
-    return step
+def _create(connection):
+    # 新的資料庫：照 db/init.sql 的順序建
+    connection.executescript(_script('init.sql'))
 
-def _add_index(connection):
-    # 第 1 版 → 第 2 版：加上找知識用的全文索引，並補上已經有的知識；先備份
-    edge.backup(connection, text.DATA / 'backup' / 'knowledge-before-v2.db')
-    connection.executescript((DB / 'knowledge_fts.sql').read_text(encoding='utf-8'))
+def _committed(connection, reason):
+    connection.execute('COMMIT')
+    connection.execute('PRAGMA foreign_keys=ON')
 
-# 判斷 D1：資料庫現在是第幾版 → 做什麼、做完是第幾版。新的資料庫直接建成最新版；之後每加一版，在這裡加一列，做之前先備份（SQL_Design：收不回來的改動先備份）
-UPGRADES = {0: (_create, VERSION), 1: (_add_index, 2), 2: (_rebuild(3), 3), 3: (_rebuild(4), 4)}
+def _rolled_back(connection, reason):
+    # 重建被擋下：交易退回，舊的資料庫不動。判斷：是不是別支已經先升好了 → 沒事；其他（例：筆數對不上）→ 丟出去，這次什麼都不做
+    connection.execute('ROLLBACK')
+    connection.execute('PRAGMA foreign_keys=ON')
+    {True: lambda: None, False: lambda: edge.blocked(reason)}['already_upgraded' in reason]()
+
+def _rebuilt(connection):
+    # 照 db/upgrade.sql 搶寫入鎖、重建表、搬資料、核對筆數、標成新版本（都還在同一個交易裡），再換算舊的整理紀錄、一起寫進去
+    reason = edge.refused(lambda: connection.executescript(_script('upgrade.sql')))
+    # 判斷：重建有沒有被擋下 → 寫進去、或退回
+    {True: _committed, False: _rolled_back}[reason == ''](connection, reason)
+
+def _rebuild(connection):
+    # 舊版（任何一版）升到現在：先備份，備份做成了才重建。升級前的備份只做一次：已經有了就不再做，
+    # 因為那時資料庫還沒被升過（升好了就不會再走到這裡），不能被之後的檔蓋掉
+    target = text.DATA / 'backup' / ('knowledge-before-v%d.db' % VERSION)
+    saved = {True: lambda: True, False: lambda: edge.backup(connection, target)}[edge.exists(target)]()
+    # 判斷：備份有沒有做成 → 重建、或停下（不備份就不改結構）
+    {True: lambda: _rebuilt(connection), False: lambda: edge.blocked('backup_before_upgrade_failed')}[saved]()
+
+# 判斷：資料庫現在是第幾版 → 新的直接建成最新版；舊的不管第幾版都走同一步重建
+UPGRADES = {0: _create, **{version: _rebuild for version in range(1, VERSION)}}
 
 def _upgrade(connection, version):
-    step, after = UPGRADES[version]  # 判斷用 D1
-    step(connection)
-    connection.execute('PRAGMA user_version=%d' % after)
-    return after
+    UPGRADES[version](connection)
+    connection.execute('PRAGMA user_version=%d' % VERSION)
+    return VERSION
 
-# 判斷 D3：資料庫是不是最新版 → 不動、或升一版
+# 判斷：資料庫是不是最新版 → 不動、或升上來
 LEVELS = {True: lambda connection, version: version, False: _upgrade}
 
-# ---- 切段：中文每兩個字一段（前後重疊）、英文數字一個字一段（轉小寫）；一個字的中文、一個字母的英文不算 ----
-# 中日韓文字（含日文假名、韓文）連在一起的一串，或連在一起的英文數字
-PIECES = re.compile(r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+|[a-z0-9]+')
-WIDE = re.compile(r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]')
-
-# 判斷 D2：一串是中日韓文字還是英文數字 → 每兩個字一段、或整串一段
-SPLITS = {True: lambda piece: [piece[at:at + 2] for at in range(len(piece) - 1)], False: lambda piece: [piece][:len(piece) // 2]}
-
-def grams(value):
-    # 一段字切成的段（不重複、照出現順序）；Unicode NFKC、轉小寫後再切
-    pieces = PIECES.findall(unicodedata.normalize('NFKC', str(value)).lower())
-    return list(dict.fromkeys(gram for piece in pieces for gram in SPLITS[bool(WIDE.match(piece))](piece)))  # 判斷用 D2
-
-# 改名前的資料資料夾：Claude Code 照外掛的 name 開資料資料夾（name-市集），knowledge 改名成 ssot 後，新的資料夾是空的、舊的知識還在舊資料夾
-FORMER = [text.DATA.parent / (name + text.DATA.name[len(text.config['edge']['plugin_name']):]) for name in text.config['edge']['former_names']]
+# 舊版留下的資料資料夾：Claude Code 照「外掛名-市集名」開資料資料夾，外掛或市集改名後，新的資料夾是空的、知識還在舊的。
+# FORMER 是這個外掛以前用過的（新的在前），知識從找得到的第一個搬過來；REPLACED 是被這個外掛取代掉的外掛的，裡面的東西不是知識、不搬
+FORMER = [text.DATA.parent / name for name in text.config['edge']['former_folders']]
+REPLACED = [text.DATA.parent / name for name in text.config['edge']['replaced_folders']]
 
 def _adopt():
-    # 新的資料夾還沒有資料庫、舊的有：整份複製過來一次（舊的不動，使用者確認沒問題再自己刪）；之後新的有了就不再做
+    # 新的資料夾還沒有資料庫、舊的有：整份複製過來一次，筆數對得上才算搬好（對不上就不留，下次再搬）。
+    # 複製是先寫到暫存檔、做完才換成 knowledge.db，所以 knowledge.db 在就代表已經搬完整；回這次有沒有出錯
     found = list(filter(lambda folder: edge.exists(folder / 'knowledge.db'), FORMER))[:1]
-    [edge.adopt(folder, PATH.parent) for folder in found[:int(not edge.exists(PATH))]]
+    return all([edge.adopt(folder, PATH.parent) for folder in found[:int(not edge.exists(PATH))]])
+
+def _tidy():
+    # 新的資料庫開好、升好了：舊版留下的資料夾（FORMER、REPLACED）都刪掉，使用者電腦上不留更新的垃圾；
+    # 現在用的這個資料夾不刪（例：還在用舊市集名裝的人，資料夾就是 FORMER 裡的那一個）。刪不掉（例：檔案被占用）下次再刪
+    here = edge.normalized_path(PATH.parent)
+    [edge.remove_tree(folder) for folder in filter(lambda folder: edge.normalized_path(folder) != here, filter(edge.exists, [*FORMER, *REPLACED]))]
 
 def connect():
-    # 開一條連線（註冊切段函式給全文索引的觸發器用），版本比程式舊就照 UPGRADES 一版一版升上來
-    _adopt()
+    # 開一條連線；版本比程式舊就升上來，再清掉舊版留下的資料夾。判斷：從舊資料夾搬資料有沒有出錯 → 照常開、或停下（不開新的空資料庫，下次再搬）
+    {True: lambda: None, False: lambda: edge.blocked('adopt_failed')}[_adopt()]()
     connection = edge.sqlite_open(PATH)
-    connection.create_function('kn_grams', 1, lambda value: ' '.join(grams(value)), deterministic=True)
     version = connection.execute('PRAGMA user_version').fetchone()[0]
-    for _ in range(VERSION):
-        version = LEVELS[version >= VERSION](connection, version)  # 判斷用 D3
+    LEVELS[version >= VERSION](connection, version)
+    _tidy()
     return connection
 
 def rows(cursor):
@@ -97,42 +103,25 @@ def same_name(connection, subject, aspect):
     return rows(connection.execute('''SELECT * FROM vw_knowledge WHERE type IN (SELECT value FROM json_each(?))
         AND subject = ? COLLATE NOCASE AND aspect = ? COLLATE NOCASE''', (KIND_LIST, name(subject), name(aspect))))
 
-# 判斷 D4：這句話有沒有切出任何段 → 查全文索引、或什麼都沒對上（空的查詢 FTS5 會報錯）
-SEARCHES = {True: lambda connection, query: connection.execute('SELECT rowid, grams FROM knowledge_fts WHERE knowledge_fts MATCH ?', (query,)).fetchall(),
-            False: lambda connection, query: []}
-
-def matched(connection, said):
-    # 這句話對上的知識編號，分數高的在前。每一段的分數是 BM25 的 IDF：ln((N + V − n + 0.5) / (n + 0.5))，N 是知識總數、n 是有這一段的知識數、V 是 virtual_documents
-    # （假設另外有 V 條知識不含這一段；只有一條知識時也算得出來）。出現在一半左右以上的知識裡的段（例：每一條都有的「知識」「系統」）分數小於等於 0，不算數：
-    # 它分不出是哪一條，算進去就會每一句都對上全部知識，越用越多。一條知識的分數是它對上的、分數大於 0 的段加總；加總大於 0 才算對上
-    wanted = grams(said)
-    query = ' OR '.join('"%s"' % gram for gram in wanted)
-    hits = SEARCHES[bool(wanted)](connection, query)  # 判斷用 D4
-    total = connection.execute('SELECT count(*) FROM knowledge_fts').fetchone()[0] + text.config['matching']['virtual_documents']
-    counts = dict(connection.execute('SELECT term, doc FROM knowledge_fts_vocab WHERE term IN (SELECT value FROM json_each(?))', (json.dumps(wanted),)).fetchall())
-    weight = {gram: max(0.0, math.log((total - count + 0.5) / (count + 0.5))) for gram, count in counts.items()}
-    scored = [(sum(weight.get(gram, 0.0) for gram in set(row[1].split()) & set(wanted)), row[0]) for row in hits]
-    return [key for score, key in sorted(filter(lambda pair: pair[0] > 0, scored), key=lambda pair: (-pair[0], pair[1]))]
-
 def bound(connection, paths):
     # 綁在這些檔案上的知識的編號
     return [row['item_id'] for row in connection.execute('''SELECT DISTINCT item_id FROM vw_knowledge WHERE type = 'file'
         AND path IN (SELECT value FROM json_each(?)) ORDER BY item_id''', (json.dumps(list(paths)),))]
 
-def reach(row, depth):
-    # 這條往下追 uses 追得到、在 depth 層以內的編號（近的在前）
-    return [hop['id'] for hop in filter(lambda hop: hop['depth'] <= depth, json.loads(row['reach']))]
+def reach(row):
+    # 這條往下追 uses 追得到的每一個編號，一路追到底（近的在前）
+    return [hop['id'] for hop in json.loads(row['reach'])]
 
-def with_reach(connection, base, depth):
-    # 這些知識，加上它們往下追 depth 層用到的；每條只出現一次，原本的在前
-    extra = [key for row in base for key in reach(row, depth)]
+def with_reach(connection, base):
+    # 這些知識，加上它們一路往下追用到的；每條只出現一次，原本的在前
+    extra = [key for row in base for key in reach(row)]
     return items(connection, [*(row['id'] for row in base), *extra])
 
 # ---- 自動給過的紀錄 ----
-def add_context(connection, key):
-    # 這段對話的上下文重新開始：之前記的 given 都不算了
+def add_context(connection, key, path):
+    # 這段對話的上下文重新開始：之前記的 given 都不算了；順便記下對話檔在哪（整理和補整理要讀它；沒有就是 NULL）
     at = edge.now()
-    connection.execute("INSERT INTO knowledge (type, session_key, created_at, updated_at) VALUES ('context', ?, ?, ?)", (key, at, at))
+    connection.execute("INSERT INTO knowledge (type, session_key, path, created_at, updated_at) VALUES ('context', ?, nullif(?, ''), ?, ?)", (key, path, at, at))
 
 def add_given(connection, key, given):
     at = edge.now()
@@ -140,38 +129,77 @@ def add_given(connection, key, given):
                            [(row['id'], key, row['version'], at, at) for row in given])
 
 def prune(connection, days):
-    # given、context、job 超過 days 天的刪掉（Claude Code 的對話檔也只留這麼久）
-    connection.execute("DELETE FROM knowledge WHERE type IN ('given', 'context', 'job') AND created_at < ?", (edge.now() - days * 86400000,))
+    # 超過 days 天的給過紀錄、沒寫成的整理紀錄刪掉（Claude Code 的對話檔預設也只留這麼久）；
+    # 寫成的整理紀錄（蓋到哪幾列）都留著，每段對話最後一列 context（記對話檔在哪）也留著：舊對話再打開時，只整理還沒寫成的地方
+    connection.execute('''DELETE FROM knowledge WHERE created_at < ? AND (type = 'given'
+        OR (type = 'job' AND outcome IN ('refused', 'failed'))
+        OR (type = 'context' AND id NOT IN (SELECT max(id) FROM vw_knowledge WHERE type = 'context' GROUP BY session_key)))''', (edge.now() - days * 86400000,))
 
-# ---- 背景工作 ----
-def add_job(connection, turn_key, attempt):
-    # 這一輪第 attempt 次的背景工作；同一輪同一次已經有了（同一輪重複觸發）回 0
+# ---- 整理紀錄：一段對話一塊一塊整理，寫成的每一塊記它蓋到的列 ----
+def _attempt(connection, session, start):
+    # 這段對話從 start 開始的下一次是第幾次（用最大的加 1，不用數幾筆：清過舊紀錄後，數出來的會跟還在的撞號）
+    return connection.execute("SELECT coalesce(max(attempt), 0) + 1 FROM vw_knowledge WHERE type = 'job' AND session_key = ? AND start_line = ?", (session, start)).fetchone()[0]
+
+def add_job(connection, session, path, start, end):
+    # 搶這段對話從 start 到 end（不含）這一段；這段對話還有沒結束的整理，搶不到，回 0
     at = edge.now()
-    cursor = connection.execute('''INSERT OR IGNORE INTO knowledge (type, turn_key, attempt, deadline, created_at, updated_at)
-        VALUES ('job', ?, ?, ?, ?, ?)''', (turn_key, attempt, at + text.LIMITS['job_timeout_ms'], at, at))
+    cursor = connection.execute('''INSERT OR IGNORE INTO knowledge (type, session_key, path, start_line, end_line, attempt, deadline, created_at, updated_at)
+        VALUES ('job', ?, ?, ?, ?, ?, ?, ?, ?)''', (session, path, start, end, _attempt(connection, session, start), at + text.LIMITS['job_timeout_ms'], at, at))
     return cursor.lastrowid * cursor.rowcount
 
-def job(connection, job_id):
-    return rows(connection.execute("SELECT * FROM vw_knowledge WHERE type = 'job' AND id = ?", (job_id,)))
+def add_piece(connection, session, path, start, end, outcome, reason):
+    # 一塊整理完的結果（不用搶，寫的時候就有結果）
+    at = edge.now()
+    connection.execute('''INSERT INTO knowledge (type, session_key, path, start_line, end_line, attempt, deadline, outcome, reason, created_at, updated_at)
+        VALUES ('job', ?, ?, ?, ?, ?, ?, ?, nullif(?, ''), ?, ?)''', (session, path, start, end, _attempt(connection, session, start), at, outcome, reason, at, at))
+
+def unplaced(connection, session):
+    # 從舊版搬來、還沒對上對話檔列數的整理紀錄：{那一輪的編號: 紀錄的編號}
+    return dict(connection.execute("SELECT prompt_id, id FROM vw_knowledge WHERE type = 'job' AND prompt_id IS NOT NULL AND session_key = ?", (session,)).fetchall())
+
+def place(connection, job_id, path, start, end):
+    # 舊版整理完的那一輪對上對話檔的列數：之後它就跟新版寫成的一塊一樣，蓋到那幾列
+    connection.execute("UPDATE knowledge SET path = ?, start_line = ?, end_line = ?, prompt_id = NULL, updated_at = ? WHERE type = 'job' AND id = ? AND prompt_id IS NOT NULL",
+                       (path, start, end, edge.now(), job_id))
+
+def running(connection, session):
+    # 這段對話還沒有結果的那一列整理紀錄（沒有就是空的）
+    return rows(connection.execute("SELECT * FROM vw_knowledge WHERE type = 'job' AND outcome IS NULL AND session_key = ?", (session,)))
+
+def covered(connection, session):
+    # 這段對話寫成的每一塊蓋到的列：[(開始, 結束)]，照開始排
+    return [tuple(row) for row in connection.execute("SELECT start_line, end_line FROM vw_knowledge WHERE covered AND session_key = ? ORDER BY start_line, end_line", (session,))]
+
+def gaps(spans, total):
+    # 0 到 total（不含）裡還沒被蓋到的地方：[(開始, 結束)]
+    edges = sorted(spans)
+    reach = list(itertools.accumulate((end for start, end in edges), max, initial=0))
+    holes = [(reach[at], start) for at, (start, end) in enumerate(edges)] + [(reach[-1], total)]
+    return [(start, min(end, total)) for start, end in filter(lambda hole: hole[0] < min(hole[1], total), holes)]
+
+def organized_until(connection, session):
+    # 這段對話從頭開始連續寫成到第幾列（不含）；還沒整理過是 0
+    return next(iter(gaps(covered(connection, session), 1 << 62)), (0,))[0]
+
+def known_sessions(connection):
+    # 裝好之後開過、記得對話檔在哪的每一段對話：[(session_id, 對話檔)]，新的在前
+    return [tuple(row) for row in connection.execute('''SELECT session_key, path FROM vw_knowledge WHERE type = 'context' AND path IS NOT NULL
+        GROUP BY session_key ORDER BY max(id) DESC''')]
 
 def stuck(connection):
-    # 過了時限還沒有結果的背景工作（每一輪只算最新的一次）
+    # 過了時限還沒有結果的整理
     return rows(connection.execute("SELECT * FROM vw_knowledge WHERE type = 'job' AND stuck ORDER BY id"))
 
-def unshown_failures(connection, session):
-    # 這段對話裡沒寫進知識庫、還沒告訴過這段對話的那幾輪（告訴過的記一列 told：item_id 是那一列 job）
-    return rows(connection.execute('''SELECT * FROM vw_knowledge j WHERE j.type = 'job' AND j.outcome = 'failed' AND substr(j.turn_key, 1, length(?) + 1) = ? || '/'
-        AND NOT EXISTS (SELECT 1 FROM knowledge t WHERE t.type = 'told' AND t.item_id = j.id AND t.session_key = ?) ORDER BY j.id''', (session, session, session)))
+def finish(connection, job_id, outcome, reason, end):
+    # 結束一次整理：reason 是沒寫進去的項目和原因（空字串存成 NULL）；end 是這一塊整理到第幾列（不含）。
+    # 只改還沒有結果的：過了時限被別支寫成失敗、讓出去的，原本那支不能再蓋回去；回有沒有改到
+    return connection.execute("UPDATE knowledge SET outcome = ?, reason = nullif(?, ''), end_line = ?, updated_at = ? WHERE type = 'job' AND id = ? AND outcome IS NULL",
+                              (outcome, reason, end, edge.now(), job_id)).rowcount
 
-def add_shown(connection, key, job_ids):
-    # 記下這幾輪的失敗已經告訴過這段對話，之後不再說
-    at = edge.now()
-    connection.executemany("INSERT OR IGNORE INTO knowledge (type, item_id, session_key, created_at, updated_at) VALUES ('told', ?, ?, ?, ?)",
-                           [(job_id, key, at, at) for job_id in job_ids])
-
-def finish(connection, job_id, outcome, reason):
-    # reason：沒寫進去的項目和原因（空字串存成 NULL）
-    connection.execute("UPDATE knowledge SET outcome = ?, reason = nullif(?, ''), updated_at = ? WHERE type = 'job' AND id = ?", (outcome, reason[:500], edge.now(), job_id))
+def renew(connection, job_id):
+    # 要問背景 AI 之前延長這次整理的時限（一段切成好幾塊時，每一塊都要問）；回有沒有改到（被別支讓出去了就是 0）
+    return connection.execute("UPDATE knowledge SET deadline = ? WHERE type = 'job' AND id = ? AND outcome IS NULL",
+                              (edge.now() + text.LIMITS['job_timeout_ms'], job_id)).rowcount
 
 # ---- 寫知識（op 已經在入口整理過：名稱正規化、沒給的欄是 None；每一句都可能被資料庫限制擋下，由呼叫的一方包在 edge.refused 裡）----
 def insert_item(connection, op):
@@ -204,13 +232,6 @@ def set_files(connection, item_id, paths):
     connection.executemany("INSERT OR IGNORE INTO knowledge (type, item_id, path, created_at, updated_at) VALUES ('file', ?, ?, ?, ?)",
                            [(item_id, path, at, at) for path in dict.fromkeys(paths)])
 
-def forget(connection, item_id):
-    # 使用者刪一條（/ssot:forget）：先拿掉別條對它的 uses，再刪它；回刪掉的那條（不存在是空的）
-    found = items(connection, [item_id])
-    connection.execute("DELETE FROM knowledge WHERE type = 'uses' AND target_id = ?", (item_id,))
-    connection.execute('DELETE FROM knowledge WHERE id = ? AND type IN (SELECT value FROM json_each(?))', (item_id, KIND_LIST))
-    return found
-
 # ---- 找知識用的：東西的叫法、關鍵詞、說法、切好的詞 ----
 def add_names(connection, subject, aliases):
     # 這個東西多了這些叫法（已經有的不重複）
@@ -232,24 +253,24 @@ def add_cues(connection, item_id, kind, cues):
 
 def aliases(connection):
     # 每個東西的叫法：[(叫法, 東西)]，東西本身的名稱也算一個叫法
-    named = connection.execute("SELECT content, subject FROM knowledge WHERE type = 'name'").fetchall()
-    subjects = connection.execute('SELECT DISTINCT subject, subject FROM knowledge WHERE type IN (SELECT value FROM json_each(?))', (KIND_LIST,)).fetchall()
+    named = connection.execute("SELECT content, subject FROM vw_knowledge WHERE type = 'name'").fetchall()
+    subjects = connection.execute('SELECT DISTINCT subject, subject FROM vw_knowledge WHERE type IN (SELECT value FROM json_each(?))', (KIND_LIST,)).fetchall()
     return [tuple(row) for row in [*named, *subjects]]
 
 def keywords(connection):
-    return [row[0] for row in connection.execute("SELECT DISTINCT content FROM knowledge WHERE type = 'keyword'")]
+    return [row[0] for row in connection.execute("SELECT DISTINCT content FROM vw_knowledge WHERE type = 'keyword'")]
 
 def cues(connection, ids):
     # 這些知識的關鍵詞和說法：{編號: [字, …]}
     found = {}
-    for item_id, content in connection.execute("SELECT item_id, content FROM knowledge WHERE type IN ('keyword', 'say') AND item_id IN (SELECT value FROM json_each(?)) ORDER BY id", (json.dumps(list(ids)),)):
+    for item_id, content in connection.execute("SELECT item_id, content FROM vw_knowledge WHERE type IN ('keyword', 'say') AND item_id IN (SELECT value FROM json_each(?)) ORDER BY id", (json.dumps(list(ids)),)):
         found.setdefault(item_id, []).append(content)
     return found
 
 def findable(connection):
     # 每條知識和它切好的詞（還沒切過的 terms 是 None）
     return rows(connection.execute('''SELECT k.id, k.subject, k.aspect, k.content, k.version, t.content AS terms, t.version AS terms_version, t.reason AS terms_stamp
-        FROM knowledge k LEFT JOIN knowledge t ON t.type = 'terms' AND t.item_id = k.id
+        FROM vw_knowledge k LEFT JOIN vw_knowledge t ON t.type = 'terms' AND t.item_id = k.id
         WHERE k.type IN (SELECT value FROM json_each(?)) ORDER BY k.id''', (KIND_LIST,)))
 
 def set_terms(connection, item_id, version, stamp, terms):
