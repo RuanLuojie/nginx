@@ -9,9 +9,8 @@ SSOT 讓 Claude 記住你在對話裡定下來的事，之後你講到相關的�
 3. 安裝
 4. 你可以做的事
 5. 資料放在哪裡
-6. 從 knowledge 升級
-7. 會花多少額度
-8. 要知道的限制
+6. 會花多少額度
+7. 要知道的限制
 
 ## 1. 名字的意思
 
@@ -101,23 +100,7 @@ SSOT 就是照這個做：
 
 **移除時資料會被刪掉**：`claude plugin uninstall ssot@hardskill` 預設會連資料資料夾一起刪，知識和備份都會不見。想留著，後面加 `--keep-data`：`claude plugin uninstall ssot@hardskill --keep-data`。`--keep-data` 只留資料，Python 指令還是會被清掉，之後重裝要再帶一次 `--config python=…`。只是暫時不用的話，改用 `claude plugin disable ssot@hardskill`，資料不會動。
 
-## 6. 從 knowledge 升級
-
-SSOT 以前叫 knowledge。改名後你的知識不會不見：
-
-1. 更新市集：`claude plugin marketplace update hardskill`
-2. 重新開一個對話。Claude Code 會自己把你的安裝設定從 knowledge 換成 ssot，Python 指令也會一起帶過去，你不用動手。
-3. 輸入 `claude plugin list`：
-   * 看得到 `ssot@hardskill`：完成。之後如果看到錯誤 `Plugin option "python" isn't set`，代表 Python 指令沒有帶過去，照第 4 節「改 Python 指令」設一次。
-   * 看不到：照上面第 3 節「安裝」的第 2 步裝一次。市集是從 GitHub 加的（例：用 `claude plugin marketplace add RuanLuojie/hardskill` 加的），比較可能遇到這種情況。
-4. SSOT 第一次開資料庫時，會把舊資料夾 `knowledge-hardskill` 裡的知識和備份，整份複製到新資料夾 `ssot-hardskill`。舊資料夾不會動。
-5. 用一陣子確認知識都在，再自己刪掉舊資料夾 `knowledge-hardskill`。
-
-以前的指令 `/knowledge:forget` 改成 `/ssot:forget`。
-
-> 第 2、4 步在 Linux 上、用本機的市集實際跑過。從 GitHub 加的市集，Claude Code 文件說可能要照第 3 節「安裝」的第 2 步再裝一次，這點還沒實測。
-
-## 7. 會花多少額度
+## 6. 會花多少額度
 
 * **給知識**：不花。全部是程式算的。
 * **寫知識**：每一輪結束時，背景 AI（sonnet）通常跑一到兩次，最多三次：
@@ -126,7 +109,7 @@ SSOT 以前叫 knowledge。改名後你的知識不會不見：
   * 有寫到知識時，再一次替它多寫幾句你之後可能怎麼講到它，讓之後找得到。
 * 背景 AI 用的是你自己的 Claude 帳號。
 
-## 8. 要知道的限制
+## 7. 要知道的限制
 
 * 知識是全域的，不分專案。每條知識放在它真正在講的那個東西底下，由背景 AI 決定。例：你在做列印程式時講到 POS 的設定檔，這條會放在「POS」底下（講的是它的設定檔），不會放在「列印程式」底下。
 * 知識是背景 AI 從對話整理的，可能寫錯或過時。跟現在的程式或你剛說的不一致時，Claude 會以現在的為準。
