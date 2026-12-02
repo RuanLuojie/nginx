@@ -1,0 +1,62 @@
+# 發布：驗收過後，在 GitHub 的 Actions 頁手動按「Run workflow」（分支選 dev）。
+# 先跑一次測試；過了才把使用者用得到的檔（tools/release.sh 挑出）寫成 release 分支，release 只放這一版，不留歷史。
+# 外掛的檔有變但 version 沒升的就停：使用者的 Claude Code 只看 version 判斷有沒有新版，沒升版推上去別人收不到。
+name: 發布
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: 測試
+    if: github.ref == 'refs/heads/dev'
+    uses: ./.github/workflows/test.yml
+
+  release:
+    name: 寫入 release
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 挑出要發布的檔
+        shell: bash
+        run: bash tools/release.sh "$RUNNER_TEMP/release"
+
+      # 跟現在的 release 比：外掛資料夾裡有任何檔不一樣，version 就要比 release 上的大；release 上還沒有的外掛不用比
+      - name: 檢查版本號
+        shell: bash
+        run: |
+          git fetch -q --depth=1 origin release
+          mkdir -p "$RUNNER_TEMP/current"
+          git archive FETCH_HEAD | tar -xf - -C "$RUNNER_TEMP/current"
+          failed=0
+          for plugin in "$RUNNER_TEMP"/release/plugins/*/; do
+            name=$(basename "$plugin")
+            current="$RUNNER_TEMP/current/plugins/$name"
+            [ -d "$current" ] || { echo "$name：第一次發布"; continue; }
+            diff -rq "$current" "$plugin" > /dev/null && { echo "$name：沒有改"; continue; }
+            old=$(node -p "require('$current/.claude-plugin/plugin.json').version")
+            new=$(node -p "require('${plugin}.claude-plugin/plugin.json').version")
+            if [ "$old" = "$new" ] || [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)" != "$new" ]; then
+              echo "::error::$name 的檔改了，但 version 沒有升（release 上是 $old，這次是 $new）"
+              failed=1
+            else
+              echo "$name：$old → $new"
+            fi
+          done
+          exit $failed
+
+      - name: 寫入 release
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/release"
+          git init -q -b release
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "dev ${GITHUB_SHA::7}"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" release

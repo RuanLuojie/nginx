@@ -1,0 +1,64 @@
+# 推上 dev、開 PR 到 dev、發布前都跑這裡：外掛的單元測試、宣告檔格式、挑出 release 的檔。
+# 單元測試用跟本機一樣的 Docker 映像（python:3-alpine）跑，背景 AI 和 claude 都是假的，不花額度。
+name: 測試
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 測試
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 每個外掛的 tests/ 各跑一次；一個失敗整個就失敗
+      - name: 單元測試
+        shell: bash
+        run: |
+          for plugin in plugins/*/; do
+            [ -d "${plugin}tests" ] || continue
+            echo "::group::${plugin}"
+            docker run --rm -v "$PWD:/repo" -w /repo python:3-alpine \
+              python -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
+            echo "::endgroup::"
+          done
+
+      # marketplace.json 列的每個外掛：資料夾在、plugin.json 的 name 跟清單一樣、version 是 x.y.z；hooks.json、.mcp.json 有的話要是 JSON
+      - name: 檢查宣告檔
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
+            const errors = [];
+            for (const plugin of market.plugins) {
+              const manifest = JSON.parse(fs.readFileSync(`${plugin.source}/.claude-plugin/plugin.json`, "utf8"));
+              if (manifest.name !== plugin.name) errors.push(`${plugin.source}: plugin.json 的 name 是 ${manifest.name}，清單寫 ${plugin.name}`);
+              if (!/^\d+\.\d+\.\d+$/.test(manifest.version || "")) errors.push(`${plugin.source}: version 不是 x.y.z（${manifest.version}）`);
+              for (const extra of ["hooks/hooks.json", ".mcp.json"]) {
+                const path = `${plugin.source}/${extra}`;
+                if (fs.existsSync(path)) JSON.parse(fs.readFileSync(path, "utf8"));
+              }
+            }
+            errors.forEach(error => console.log(`::error::${error}`));
+            process.exit(errors.length ? 1 : 0);
+          '
+
+      # 挑一次 release 的檔，確定挑得出來、沒帶 tests/、PLAN.md
+      - name: 試挑 release 的檔
+        shell: bash
+        run: |
+          bash tools/release.sh "$RUNNER_TEMP/release"
+          find "$RUNNER_TEMP/release" -type f | sort
+          if find "$RUNNER_TEMP/release" \( -name tests -o -name PLAN.md \) | grep -q .; then
+            echo "::error::release 裡帶了 tests/ 或 PLAN.md"
+            exit 1
+          fi
