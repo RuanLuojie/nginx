@@ -1,0 +1,51 @@
+{
+  "description": "wei：開對話時把劃線、偏離交給 Claude；計畫定下來、工具執行失敗時提醒 Claude 現在要對撞",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^ExitPlanMode$|^Write$|^Edit$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

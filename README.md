@@ -7,14 +7,14 @@
 | 外掛 | 做什麼 | 會花 Claude 額度嗎 |
 |---|---|---|
 | `ssot`（Single Source of Truth） | 記住你在對話裡定下來的事（事實、決定、偏好），一件事只存一條，變了就改寫那一條。你之後講到相關的事，它自動把那些事交給 Claude，你不用重講。詳細說明見 [`plugins/ssot/README.md`](plugins/ssot/README.md)。 | 會。每段對話壓縮前、結束時，背景 AI 整理一次那一段（預設 sonnet，可以換成 haiku 等便宜的模型）；有幾條被資料庫擋下、或一段太長、被安全機制擋下時會再問幾次。給知識不花額度。 |
-| `stress`（Collision Stress Test） | 壓力測試。計畫定下來、要推上去之前，Claude 會先問你要不要跑（你也可以自己打 `/stress:run`）。跑的時候，它照 thinking 的思考過程，開一群沒有對話記憶的 AI（金魚）：從多個方向推到極端、互相撞，找出唯一的問題點和它的根本。詳細說明見 [`plugins/stress/README.md`](plugins/stress/README.md)。還在實驗。 | 會，而且很多，但只在你說好、或自己打指令的時候。一次會開十幾到幾十隻金魚，交界處分不出來就再跑一輪。 |
+| `wei`（唯、為、way） | 照作者的思維做事。平常做事時，Claude 照「劃線」（一件事出現兩個答案就還不是根本，追到只剩一個）和「偏離」（做的事要對得上目的）去想；計畫定下來、工具執行失敗時，開沒有對話記憶的子 AI，從不同角色的位置對撞，找出唯一的根本。詳細說明見 [`plugins/wei/README.md`](plugins/wei/README.md)。 | 會。對撞時開子 AI（sonnet）：每次先開一個找角色，需要對撞才再開各角色的子 AI。平常做事不花額度。 |
 
 這幾個外掛互不依賴，只裝你要的。
 
 ## 需要什麼
 
 * 已經裝好 Claude Code，而且已經登入。用電腦版 Claude（桌面應用程式）也可以；但下面的安裝指令要在終端機輸入，所以終端機（Windows 用 PowerShell 或命令提示字元）要能執行 `claude`（輸入 `claude --version` 看得到版本）。用終端機裝好的外掛，電腦版 Claude 一樣會載入。
-* `ssot` 和 `stress` 需要：電腦上有 Python 3，而且 `python`（Windows）或 `python3`（macOS、Linux）在系統的 `PATH` 裡找得到。Windows 安裝 Python 時請勾「Add python.exe to PATH」。電腦版 Claude 不讀 PowerShell 的設定檔，`PATH` 要設在 Windows 的使用者或系統環境變數裡，改完要把電腦版 Claude 完全關掉再開。
+* `ssot` 和 `wei` 需要：電腦上有 Python 3，而且 `python`（Windows）或 `python3`（macOS、Linux）在系統的 `PATH` 裡找得到。Windows 安裝 Python 時請勾「Add python.exe to PATH」。電腦版 Claude 不讀 PowerShell 的設定檔，`PATH` 要設在 Windows 的使用者或系統環境變數裡，改完要把電腦版 Claude 完全關掉再開。
 
 ## 安裝
 
@@ -26,25 +26,18 @@
    claude plugin marketplace add RuanLuojie/nginx
    ```
 
-2. 裝你要的外掛（不用全部都裝）：
-
-   ```
-   claude plugin install stress@nginx
-   ```
-
-   `stress` 要電腦上有 Python 3，而且 Claude Code 要夠新（`claude --help` 裡看得到 `--restricted`）。
-
-   `ssot` 一定要在安裝時告訴它 Python 的指令（**每個系統都要，包含 macOS、Linux**；原因和怎麼選見 [`plugins/ssot/README.md`](plugins/ssot/README.md) 的「3. 安裝」）：
+2. 裝你要的外掛（不用全部都裝）。兩個都一定要在安裝時告訴它 Python 的指令（**每個系統都要，包含 macOS、Linux**；原因和怎麼選見 [`plugins/ssot/README.md`](plugins/ssot/README.md) 的「3. 安裝」）：
 
    ```
    claude plugin install ssot@nginx --config python=python3
+   claude plugin install wei@nginx --config python=python3
    ```
 
    Windows 把 `python3` 換成 `python` 或 `py`。
 
 3. 重新開一個 `claude` 對話。已經開著的對話，輸入 `/reload-plugins` 也可以。
 
-確認裝好了：輸入 `claude plugin list`，會看到你裝的那幾個（`ssot@nginx`、`stress@nginx`）。
+確認裝好了：輸入 `claude plugin list`，會看到你裝的那幾個（`ssot@nginx`、`wei@nginx`）。
 
 ## ssot 怎麼用、資料在哪
 
@@ -52,7 +45,7 @@
 
 ## 關掉、再打開、移除
 
-把 `名稱` 換成 `ssot` 或 `stress`：
+把 `名稱` 換成 `ssot` 或 `wei`：
 
 | 想做什麼 | 指令 |
 |---|---|
@@ -70,7 +63,7 @@
 ```
 claude plugin marketplace update nginx
 claude plugin update ssot@nginx
-claude plugin update stress@nginx
+claude plugin update wei@nginx
 ```
 
 印出 `already at the latest version` 就是已經是最新。更新後開新的對話（或 `/reload-plugins`）才會用新版。更新不會刪你的資料（知識資料庫留著）；不要用「移除再重裝」代替更新，移除會刪資料（見下面）。

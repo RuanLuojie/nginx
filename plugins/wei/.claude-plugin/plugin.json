@@ -1,0 +1,22 @@
+{
+  "name": "wei",
+  "displayName": "wei（唯、為、way）",
+  "version": "0.1.0",
+  "description": "wei：照作者的思維做事。平常做事時，Claude 照劃線（一件事出現兩個答案就還不是根本，追到只剩一個）和偏離（做的事要對得上目的）去想；計畫定下來、工具執行失敗時，開沒有對話記憶的子 AI 從不同角色的位置對撞，找出唯一的根本。會花額度（對撞時開子 AI，用 sonnet）。",
+  "author": {
+    "name": "RuanLuojie",
+    "url": "https://github.com/RuanLuojie"
+  },
+  "homepage": "https://github.com/RuanLuojie/nginx/tree/release/plugins/wei",
+  "repository": "https://github.com/RuanLuojie/nginx",
+  "license": "MIT",
+  "userConfig": {
+    "python": {
+      "type": "string",
+      "title": "Python 指令",
+      "description": "啟動 Python 的指令名稱或完整路徑，一定要填（沒填的話 hook 都會失敗）。macOS、Linux 填 python3；Windows 填 python 或 py（或 python.exe 的完整路徑）。",
+      "required": true,
+      "default": "python3"
+    }
+  }
+}
