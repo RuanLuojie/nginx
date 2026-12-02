@@ -101,18 +101,6 @@ def read_lines(path):
     # <remarks>外部依賴缺陷：檔案不存在、沒有權限只會丟 OSError</remarks>
     return _guarded('read', _OS_VALUE, lambda: pathlib.Path(path).read_text(encoding='utf-8', errors='replace').splitlines(), [], path=str(path))
 
-BLOCK = 1 << 16
-
-def _backwards(stream, size):
-    # 從檔尾往前一行一行交出（位元組）：一次讀一塊，不用讀整個檔
-    rest = b''
-    for start in range((size - 1) // BLOCK * BLOCK, -1, -BLOCK):
-        stream.seek(start)
-        parts = (stream.read(min(BLOCK, size - start)) + rest).split(b'\n')
-        rest = parts[0]
-        yield from reversed(parts[1:])
-    yield rest
-
 def line_starts(path):
     # 每一行開頭在檔案裡的位元組位置，最後再加上檔案大小：[第 0 行開頭, 第 1 行開頭, …, 檔案大小]；讀的時候一行一行過，不把整個檔放進記憶體。讀不到是 [0]（沒有任何一行）
     # <remarks>外部依賴缺陷：檔案不存在、沒有權限只會丟 OSError</remarks>
@@ -127,15 +115,6 @@ def lines_from(path, begin, count):
     with open(path, 'rb') as stream:
         stream.seek(begin)
         yield from (line.decode('utf-8', 'replace').rstrip('\r\n') for line in itertools.islice(stream, count))
-
-def tail_until(path, stop):
-    # 一個文字檔最後面、在 stop(那一行) 第一次成立的那一行之後的每一行（照原本的順序）；從檔尾往前讀，讀到那一行就停。讀不到是空的
-    # <remarks>外部依賴缺陷：檔案不存在、沒有權限只會丟 OSError</remarks>
-    def read():
-        with open(path, 'rb') as stream:
-            lines = (line.decode('utf-8', 'replace') for line in _backwards(stream, stream.seek(0, os.SEEK_END)))
-            return list(itertools.takewhile(lambda line: not stop(line), lines))[::-1]
-    return _guarded('read', _OS_VALUE, read, [], path=str(path))
 
 def write_json(path, value):
     # 寫一個 JSON 檔（先寫暫存檔再換名，不會留下寫一半的檔）；回有沒有寫成

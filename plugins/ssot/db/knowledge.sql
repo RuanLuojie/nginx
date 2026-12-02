@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS knowledge (
   type TEXT NOT NULL CONSTRAINT bad_type CHECK (type IN ('fact', 'decision', 'preference', 'uses', 'file', 'given', 'context', 'job', 'name', 'keyword', 'say', 'terms')),  -- 種類
   subject TEXT CONSTRAINT subject_filled CHECK (subject IS NULL OR (subject = trim(subject) AND length(subject) >= 1)),            -- 對象，例：天空
   aspect TEXT CONSTRAINT aspect_filled CHECK (aspect IS NULL OR (aspect = trim(aspect) AND length(aspect) >= 1)),                -- 面向，例：顏色
-  content TEXT CONSTRAINT content_filled CHECK (content IS NULL OR (content = trim(content) AND (type = 'terms' OR length(content) >= 1))),  -- 內容；name 是叫法、keyword 是關鍵詞、say 是一句說法、terms 是切好的詞（空白隔開，可以是空的）
+  content TEXT CONSTRAINT content_filled CHECK (content IS NULL OR (content = trim(content) AND (type = 'terms' OR length(content) >= 1))),  -- 內容；name 是叫法、keyword 是關鍵詞、say 是一句說法、terms 是切好的一個詞（一個詞一列；一個詞都切不出來的知識存一列空的，表示切過了）
   reason TEXT,                                                       -- 知識：為什麼；job：沒寫進去的項目和原因；terms：切的時候用的知識庫詞表的指紋（詞表變了就要重切）
   version INTEGER CONSTRAINT bad_version CHECK (version IS NULL OR version >= 1),           -- 知識的版本：內容、名稱、uses、file 任何一項改動就加 1；given 記的是給出去的那一版；terms 記的是從哪一版算出來的
   item_id INTEGER REFERENCES knowledge(id) ON DELETE CASCADE,        -- uses、file、given、keyword、say、terms 屬於哪一條知識
@@ -56,7 +56,9 @@ CREATE INDEX IF NOT EXISTS knowledge_path ON knowledge (path) WHERE type = 'file
 CREATE INDEX IF NOT EXISTS knowledge_trail ON knowledge (session_key, item_id) WHERE type IN ('given', 'context', 'job');
 CREATE INDEX IF NOT EXISTS knowledge_target ON knowledge (target_id) WHERE type = 'uses';
 CREATE INDEX IF NOT EXISTS knowledge_item ON knowledge (item_id) WHERE type IN ('uses', 'file', 'given', 'keyword', 'say', 'terms');
--- 一個東西的同一個叫法只有一列；一條知識的同一個關鍵詞、同一句說法只有一列；切好的詞一條知識只有一列
+-- 一個東西的同一個叫法只有一列；一條知識的同一個關鍵詞、同一句說法只有一列；切好的詞一條知識的同一個詞只有一列
 CREATE UNIQUE INDEX IF NOT EXISTS knowledge_alias ON knowledge (subject COLLATE NOCASE, content COLLATE NOCASE) WHERE type = 'name';
 CREATE UNIQUE INDEX IF NOT EXISTS knowledge_cue ON knowledge (item_id, type, content) WHERE type IN ('keyword', 'say');
-CREATE UNIQUE INDEX IF NOT EXISTS knowledge_terms ON knowledge (item_id) WHERE type = 'terms';
+CREATE UNIQUE INDEX IF NOT EXISTS knowledge_words ON knowledge (item_id, content) WHERE type = 'terms';
+-- 照詞找知識：查一句話時，只看含有這句話裡那幾個詞的知識，不用把全部知識看一遍（知識變多，查一句的時間不跟著變長）
+CREATE INDEX IF NOT EXISTS knowledge_word ON knowledge (content, item_id) WHERE type = 'terms';

@@ -1,5 +1,5 @@
 # knowledge 的測試：資料庫限制、讀取（目錄、讀檔前、knowledge_get、刪除）、寫入（背景 AI 交來的 ops、被擋重試）、讀一輪的對話檔。背景 AI 用假的代替，不花額度
-import atexit, datetime, importlib, json, os, pathlib, shutil, subprocess, sys, tempfile, unittest
+import atexit, collections, datetime, importlib, json, os, pathlib, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOOKS = ROOT / 'hooks'
@@ -178,10 +178,10 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(raw.execute('SELECT count(*) FROM knowledge').fetchone()[0], 2)
         self.assertEqual(raw.execute("SELECT count(*) FROM sqlite_master WHERE name = 'knowledge_old'").fetchone()[0], 0)
         raw.close()
-        self.assertTrue((DATA / 'backup' / ('knowledge-before-v%d.db' % db.VERSION)).exists())
+        self.assertTrue((DATA / 'backup' / 'knowledge-before-v5.db').exists())
 
     def setUp(self):
-        (DATA / 'backup' / ('knowledge-before-v%d.db' % db.VERSION)).unlink(missing_ok=True)
+        [(DATA / 'backup' / ('knowledge-before-v%d.db' % target)).unlink(missing_ok=True) for target, script in db.STEPS]
 
     def transcript(self, name, prompts):
         # 一段舊對話的對話檔：每一輪是使用者那一句（帶 promptId）加主 AI 的回答
@@ -220,7 +220,7 @@ class Upgrade(unittest.TestCase):
         # 兩支同時開舊的資料庫：後面那支搶到寫入鎖時已經是新版，被擋下、退回，不會重建第二次（整理紀錄不會被丟掉）
         upgraded = self.opened(self.old('once.db', 4, [('fact', '天空', '顏色', '藍的', 1)]))
         db.add_job(upgraded, 'S', '/t.jsonl', 0, 5)
-        db._rebuild(upgraded)
+        db._step(upgraded, 5, 'upgrade.sql')
         self.assertEqual(upgraded.execute("SELECT count(*) FROM knowledge WHERE type = 'job'").fetchone()[0], 1)
         self.assertEqual(upgraded.execute('PRAGMA user_version').fetchone()[0], db.VERSION)
 
@@ -372,7 +372,7 @@ class Split(unittest.TestCase):
         self.asked.append((chosen, question))
         body = ''.join(question.split('## 這一段')[1:])
         blocked = any(word in body for word, models in self.refuse.items() if chosen in models)
-        made = [{'op': 'create', 'ref': str(n), 'type': 'fact', 'subject': said, 'aspect': '設定', 'content': said}
+        made = [{'op': 'create', 'ref': str(n), 'type': 'fact', 'subject': said, 'aspect': said, 'content': said}
                 for n, said in enumerate(('回覆用繁體中文', '服務埠用 9090', '資料庫用 PostgreSQL', '部署用 Docker')) if said in body]
         return {'True': {'values': [], 'ok': False, 'why': '被擋', 'kind': 'refused', 'models': [{'sonnet': 'claude-sonnet-5-5'}.get(chosen, chosen), chosen]},
                 'False': {'values': made, 'ok': True, 'why': '', 'kind': 'ok', 'models': [chosen]}}[str(blocked)]
@@ -613,41 +613,43 @@ class Finding(unittest.TestCase):
         db.add_names(self.c, 'PrintHub', ['PH', '列印中心'])
         db.add_names(self.c, '寫信給合作對象', ['寫信', '回信'])
 
-    def given(self, said, previous=''):
-        return seek.chosen(self.c, said, previous)
+    def given(self, said):
+        return seek.chosen(self.c, said)
 
     def test_aspect_inside_named_thing(self):
         self.assertEqual(self.given('PH 取消的菜那個理由要擺哪裡')[:1], [self.slip])
         self.assertNotIn(self.setup, self.given('PH 取消的菜那個理由要擺哪裡'))
 
-    def test_thing_named_in_previous_answer(self):
-        # 這句沒點名，主 AI 上一則回覆有：就在那個東西裡找
-        self.assertIn(self.slip, self.given('那個理由要擺哪裡', '我改好了 PrintHub 的出單'))
+    def test_same_fact_under_another_name_is_found(self):
+        # 只看內容，不用名稱圈範圍：同一件事被 AI 放在兩個名稱底下（PrintHub、列印程式），內容對得上的兩條都找得到
+        moved = item(self.c, '列印程式', '主機判斷', '列印程式安裝時從設定檔判斷這台是主機還是收銀機，不問店家')
+        got = self.given('安裝時從設定檔判斷主機還是收銀機')
+        self.assertIn(moved, got)
+        self.assertIn(self.setup, got)
 
     def test_small_thing_still_found(self):
         # 東西只有一條知識也找得到（權重用全部知識算）
         self.assertEqual(self.given('ShopRepo 的資料夾結構是不是有問題'), [self.repo])
 
     def test_name_is_a_whole_word(self):
-        # 名稱要整個詞對上，不是藏在別的字裡就算：phone 不是點名 PH；字型出現在「寫信給合作對象」的知識內容裡，就在那裡找
+        # 名稱要整個詞對上，不是藏在別的字裡就算：phone 不是點名 PH；字型出現在「寫信給合作對象」的知識內容裡，照樣找得到
         self.assertIn(self.font, self.given('phone 的字型'))
 
-    def test_thing_found_by_content(self):
-        # 沒點名任何東西，重點詞出現在哪個東西的知識內容裡，就在那個東西裡找
+    def test_found_by_content(self):
         self.assertEqual(self.given('Voiding 那一行要不要印')[:1], [self.void])
 
     def test_asking_about_a_named_thing(self):
         # 只點名一個東西、沒有別的重點（「回信之前怎麼決定的」）：那個東西的知識都講到它，照樣給
         self.assertEqual(self.given('回信之前是怎麼決定的'), [self.font])
 
-    def test_writer_sees_knowledge_with_weak_words(self):
-        # 背景 AI 要看的舊知識不設證據門檻：「資料庫改用 DuckDB」只對上常見的詞，也要給它看原本那條，才改得到、不會另外新增一條
+    def test_writer_sees_old_knowledge(self):
+        # 背景 AI 要看的舊知識：「資料庫改用 DuckDB」要給它看原本那條，才改得到、不會另外新增一條；主 AI 上一則回答講的是記帳工具的資料庫，當證據
         base = item(self.c, '記帳工具', '資料庫', '記帳工具的資料庫用 SQLite')
         item(self.c, '記帳工具', '介面', '記帳工具的介面用深色主題')
-        self.assertIn(base, seek.chosen_each(self.c, [('資料庫改用 DuckDB', '')]))
+        self.assertIn(base, seek.chosen_each(self.c, [('資料庫改用 DuckDB', '記帳工具的資料庫現在用 SQLite，要換也可以')]))
 
     def test_word_spread_over_things_gives_nothing(self):
-        # 只回「好」：「好」出現在好幾個東西的知識裡（寫好、建好），每條都一樣多，分不出在講哪個東西，就不給
+        # 只回「好」：「好」出現在好幾條知識裡（寫好、建好），證據不夠，不給
         item(self.c, 'ShopRepo', '建置', 'ShopRepo 建好之後要先跑測試')
         item(self.c, '寫信給合作對象', '署名', '寫信給合作對象時，署名要先寫好公司名稱')
         self.assertEqual(self.given('好'), [])
@@ -669,13 +671,61 @@ class Finding(unittest.TestCase):
         db.set_cues(self.c, self.repo, 'say', ['商店程式要怎麼部署'])
         self.assertIn(self.repo, self.given('我們的商店程式要怎麼部署'))
 
-    def test_hook_uses_previous_answer(self):
-        path = DATA / 'prev.jsonl'
-        path.write_text('\n'.join(json.dumps(row, ensure_ascii=False) for row in [
-            {'type': 'user', 'message': {'content': '幫我看出單'}},
-            {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'PrintHub 的出單我看過了'}]}}]), encoding='utf-8')
-        reply = hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'S2', 'prompt': '那個理由要擺哪裡', 'transcript_path': str(path)})
-        self.assertIn('同一列', reply['hookSpecificOutput']['additionalContext'])
+    def test_only_typed_words_count(self):
+        # 只看使用者自己打的字：貼上的、系統塞進來的、引用的段落裡就算有對得上的詞，也不算
+        # 結尾標籤有時也帶屬性（Claude Code 貼上的內容是 </pasted_content id="…">）
+        self.assertEqual(turn.own_words('<pasted_content id="a">Voiding 那一行</pasted_content id="a">\n<!-- attach: 終端機 -->\n> Voiding 輸出\n看一下'), '看一下')
+        self.assertEqual(turn.own_words('<system-reminder>Voiding</system-reminder>看一下'), '看一下')
+        reply = hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'S2', 'transcript_path': '',
+                      'prompt': '<pasted_content id="a">PrintHub 出單時不印 Voiding 那一行</pasted_content id="a">\n看一下'})
+        self.assertEqual(reply, {})
+        reply = hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'S3', 'transcript_path': '', 'prompt': 'Voiding 那一行要不要印'})
+        self.assertIn('Voiding', reply['hookSpecificOutput']['additionalContext'])
+
+    def test_index_matches_full_scan(self):
+        # 照詞的索引拿候選，跟把全部知識看一遍算出來的一樣（索引只是少看不相干的，不改結果）
+        said = 'PH 取消的菜那個理由要擺哪裡'
+        expected = self.given(said)
+        splitter, special, stamp, aliases = seek.prepared(self.c)
+        asked = set(splitter.content(said, special))
+        every = {row['id']: set(json.loads(json.dumps(sorted(r[0] for r in self.c.execute("SELECT content FROM knowledge WHERE type = 'terms' AND item_id = ?", (row['id'],)))))) & asked
+                 for row in self.c.execute("SELECT id FROM knowledge WHERE type IN ('fact', 'decision', 'preference')")}
+        named = find.named_tokens(aliases, splitter, said)
+        subjects = dict(self.c.execute("SELECT id, subject FROM knowledge WHERE type IN ('fact', 'decision', 'preference')").fetchall())
+        docs = {key: words | named.get(subjects[key], set()) for key, words in every.items()}
+        docs = dict(filter(lambda pair: bool(pair[1]), docs.items()))
+        counts = collections.Counter(word for found in docs.values() for word in found)
+        self.assertEqual(find.chosen(len(subjects), docs, counts, asked, asked), expected)
+
+class Duplicates(unittest.TestCase):
+    # 新增前由程式核對有沒有重複：跟舊知識「互相最像」就退回，附上那幾條；背景 AI 確定不同才能填 distinct 新增
+    def setUp(self):
+        self.c = fresh()
+        self.push = item(self.c, 'ww', 'GitPush.bat 行為', 'GitPush.bat 推送失敗時用遠端覆蓋本地，先備份再 reset，因為與人合作時同步常失敗',
+                         kind='decision', reason='與人合作時同步常失敗')
+        item(self.c, 'ww', '部署方式', 'ww 推上 main 後由 runner 部署到微星主機')
+        item(self.c, '天空', '顏色', '天空是藍的')
+        item(self.c, 'PrintHub', '安裝', 'PrintHub 只做一個安裝檔')
+        seek.refresh(self.c)
+        self.again = op(op='create', ref='a', type='preference', subject='GitPush.bat', aspect='推送失敗行為',
+                        content='GitPush.bat 推送失敗就以遠端覆蓋本地，先備份，因為與人合作時同步常失敗，不要改掉')
+
+    def test_same_thing_under_another_name_is_sent_back(self):
+        rejected = job.apply_all(job.Batch(self.c, [], []), [self.again])
+        self.assertTrue(rejected[0][1].startswith('maybe_same'))
+        self.assertEqual(job._same_ids(rejected[0][1]), [self.push])
+        self.assertIn(self.push, [row['id'] for row in job._related(job.Batch(self.c, [], []), rejected)])
+
+    def test_distinct_lets_it_in(self):
+        self.assertEqual(job.apply_all(job.Batch(self.c, [], []), [dict(self.again, distinct=[self.push])]), [])
+
+    def test_other_aspect_of_same_thing_goes_in(self):
+        # 同一個東西的另一個方面（ww 的 AI 模型檔）不是重複
+        self.assertEqual(job.apply_all(job.Batch(self.c, [], []), [op(op='create', ref='a', type='fact', subject='ww', aspect='AI 模型檔',
+                                                                      content='ww 的 AI 容器放了 fashion-clip 和 garment 兩個模型')]), [])
+
+    def test_unrelated_create_goes_in(self):
+        self.assertEqual(job.apply_all(job.Batch(self.c, [], []), [op(op='create', ref='a', type='fact', subject='海洋', aspect='深度', content='馬里亞納海溝很深')]), [])
 
 class Cues(unittest.TestCase):
     # 背景 AI 交來的叫法、關鍵詞、說法會存起來；寫完後再補一批說法
@@ -851,7 +901,7 @@ class Released(unittest.TestCase):
         db.REPLACED = []
 
     def test_every_release_is_kept(self):
-        self.assertEqual([path.name for path in self.FIXTURES], ['knowledge-0.1.0.db', 'knowledge-0.1.1.db', 'knowledge-0.2.0.db', 'knowledge-0.3.0.db', 'knowledge-0.4.0.db'])
+        self.assertEqual([path.name for path in self.FIXTURES], ['knowledge-0.1.0.db', 'knowledge-0.1.1.db', 'knowledge-0.2.0.db', 'knowledge-0.3.0.db', 'knowledge-0.4.0.db', 'knowledge-0.5.0.db'])
         for fixture in self.FIXTURES:
             with self.subTest(fixture.name):
                 self.keep_paths()

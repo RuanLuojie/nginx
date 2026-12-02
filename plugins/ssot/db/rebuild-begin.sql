@@ -28,5 +28,7 @@ DROP INDEX IF EXISTS knowledge_item;
 DROP INDEX IF EXISTS knowledge_alias;
 DROP INDEX IF EXISTS knowledge_cue;
 DROP INDEX IF EXISTS knowledge_terms;
+DROP INDEX IF EXISTS knowledge_words;
+DROP INDEX IF EXISTS knowledge_word;
 DROP INDEX IF EXISTS knowledge_told;
 ALTER TABLE knowledge RENAME TO knowledge_old;

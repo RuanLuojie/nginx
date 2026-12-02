@@ -54,10 +54,11 @@ def before_file(connection):
 
 # ---- 你送出：給這句話對上的知識 ----
 def prompt(connection):
-    # 你這句話要給的知識（hooks/kn/find.py：先找點名的東西，再給到你講的每個重點都有知識講到為止），加上它們用到的，
-    # 扣掉這段對話已經拿到這一版的，全部給（給幾條由 find.py 算到每個重點都講到為止，不另外截字數），給了的記成給過
-    said = GIVEN['prompt'].strip()
-    found = db.with_reach(connection, db.items(connection, seek.chosen(connection, said, turn.last_answer(GIVEN['transcript_path']))))
+    # 你這句話要給的知識（hooks/kn/find.py：只看內容、證據要夠，給到你講的每個重點都有知識講到為止），加上它們用到的，
+    # 扣掉這段對話已經拿到這一版的，全部給（給幾條由 find.py 算到每個重點都講到為止，不另外截字數），給了的記成給過。
+    # 只看你自己打的字：貼上的內容、系統塞進來的訊息、引用的段落不算（turn.own_words）
+    said = turn.own_words(GIVEN['prompt'])
+    found = db.with_reach(connection, db.items(connection, seek.chosen(connection, said)))
     fresh = [row for row in filter(lambda row: WHO not in json.loads(row['given_keys']), found)]
     body, given = render.every(fresh)
     LATER.append(lambda: db.add_given(connection, WHO, given))

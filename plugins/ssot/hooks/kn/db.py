@@ -7,7 +7,6 @@ PATH = text.DATA / 'knowledge.db'
 DB = text.ROOT / 'db'
 KINDS = text.config['kinds']
 KIND_LIST = json.dumps(KINDS)
-VERSION = 5
 
 def _script(name):
     # 一支 .sql 照它裡面寫的 .read 順序串成一支
@@ -27,25 +26,32 @@ def _rolled_back(connection, reason):
     connection.execute('PRAGMA foreign_keys=ON')
     {True: lambda: None, False: lambda: edge.blocked(reason)}['already_upgraded' in reason]()
 
-def _rebuilt(connection):
-    # 照 db/upgrade.sql 搶寫入鎖、重建表、搬資料、核對筆數、標成新版本（都還在同一個交易裡），再換算舊的整理紀錄、一起寫進去
-    reason = edge.refused(lambda: connection.executescript(_script('upgrade.sql')))
-    # 判斷：重建有沒有被擋下 → 寫進去、或退回
+def _ran(connection, script):
+    # 照一支升級的 sql 搶寫入鎖、改結構、搬資料、核對筆數、標成新版本（都還在同一個交易裡），再一起寫進去
+    reason = edge.refused(lambda: connection.executescript(_script(script)))
+    # 判斷：這一步有沒有被擋下 → 寫進去、或退回
     {True: _committed, False: _rolled_back}[reason == ''](connection, reason)
 
-def _rebuild(connection):
-    # 舊版（任何一版）升到現在：先備份，備份做成了才重建。升級前的備份只做一次：已經有了就不再做，
-    # 因為那時資料庫還沒被升過（升好了就不會再走到這裡），不能被之後的檔蓋掉
-    target = text.DATA / 'backup' / ('knowledge-before-v%d.db' % VERSION)
-    saved = {True: lambda: True, False: lambda: edge.backup(connection, target)}[edge.exists(target)]()
-    # 判斷：備份有沒有做成 → 重建、或停下（不備份就不改結構）
-    {True: lambda: _rebuilt(connection), False: lambda: edge.blocked('backup_before_upgrade_failed')}[saved]()
+def _step(connection, target, script):
+    # 升到第 target 版的一步：先備份，備份做成了才改。升級前的備份每一步只做一次：已經有了就不再做，
+    # 因為那時資料庫還沒被升過這一步（升好了就不會再走到這裡），不能被之後的檔蓋掉
+    backup = text.DATA / 'backup' / ('knowledge-before-v%d.db' % target)
+    saved = {True: lambda: True, False: lambda: edge.backup(connection, backup)}[edge.exists(backup)]()
+    # 判斷：備份有沒有做成 → 做這一步、或停下（不備份就不改結構）
+    {True: lambda: _ran(connection, script), False: lambda: edge.blocked('backup_before_upgrade_failed')}[saved]()
 
-# 判斷：資料庫現在是第幾版 → 新的直接建成最新版；舊的不管第幾版都走同一步重建
-UPGRADES = {0: _create, **{version: _rebuild for version in range(1, VERSION)}}
+# 存放方式有改的每一步：升到第幾版、照哪一支 sql。舊版從它現在的版本開始，照順序做到最新，跨好幾版也一樣
+#   第 5 版：第 1～4 版重建表、搬資料（db/upgrade.sql）
+#   第 6 版：切好的詞改成一個詞一列、加照詞找知識的索引（db/upgrade-6.sql）
+STEPS = [(5, 'upgrade.sql'), (6, 'upgrade-6.sql')]
+VERSION = STEPS[-1][0]
+
+def _stepped(connection, version):
+    [_step(connection, target, script) for target, script in filter(lambda step: step[0] > version, STEPS)]
 
 def _upgrade(connection, version):
-    UPGRADES[version](connection)
+    # 判斷：資料庫現在是第幾版 → 新的直接照 init.sql 建成最新版；舊的從它的版本照順序做每一步
+    {0: lambda connection, version: _create(connection)}.get(version, _stepped)(connection, version)
     connection.execute('PRAGMA user_version=%d' % VERSION)
     return VERSION
 
@@ -267,14 +273,36 @@ def cues(connection, ids):
         found.setdefault(item_id, []).append(content)
     return found
 
-def findable(connection):
-    # 每條知識和它切好的詞（還沒切過的 terms 是 None）
-    return rows(connection.execute('''SELECT k.id, k.subject, k.aspect, k.content, k.version, t.content AS terms, t.version AS terms_version, t.reason AS terms_stamp
-        FROM vw_knowledge k LEFT JOIN vw_knowledge t ON t.type = 'terms' AND t.item_id = k.id
-        WHERE k.type IN (SELECT value FROM json_each(?)) ORDER BY k.id''', (KIND_LIST,)))
+def to_cut(connection, stamp):
+    # 要切詞的知識：還沒切過的、內容改了的（版本不一樣）、詞表變了的（指紋不一樣）
+    return rows(connection.execute('''SELECT k.id, k.aspect, k.content, k.version FROM vw_knowledge k WHERE k.type IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM vw_knowledge t WHERE t.type = 'terms' AND t.item_id = k.id AND t.version = k.version AND t.reason = ?) ORDER BY k.id''', (KIND_LIST, stamp)))
+
+def never_cut(connection):
+    # 一次都還沒切過的知識（剛寫進來、或關鍵詞說法剛換掉）
+    return rows(connection.execute('''SELECT k.id, k.aspect, k.content, k.version FROM vw_knowledge k WHERE k.type IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM vw_knowledge t WHERE t.type = 'terms' AND t.item_id = k.id) ORDER BY k.id''', (KIND_LIST,)))
 
 def set_terms(connection, item_id, version, stamp, terms):
+    # 這條知識切好的詞整份換掉：一個詞一列；一個詞都沒有就存一列空的，表示切過了
     at = edge.now()
     connection.execute("DELETE FROM knowledge WHERE type = 'terms' AND item_id = ?", (item_id,))
-    connection.execute("INSERT INTO knowledge (type, item_id, version, reason, content, created_at, updated_at) VALUES ('terms', ?, ?, ?, ?, ?, ?)",
-                       (item_id, version, stamp, ' '.join(terms), at, at))
+    words = [*sorted(set(terms)), *[''][:int(not terms)]]
+    connection.executemany("INSERT INTO knowledge (type, item_id, version, reason, content, created_at, updated_at) VALUES ('terms', ?, ?, ?, ?, ?, ?)",
+                           [(item_id, version, stamp, word, at, at) for word in words])
+
+def holders(connection, words):
+    # 含有這些詞的知識：{編號: {它有的那幾個詞}}；照索引找，只碰含有這些詞的知識
+    found = {}
+    for item_id, word in connection.execute("SELECT item_id, content FROM vw_knowledge WHERE type = 'terms' AND content IN (SELECT value FROM json_each(?))",
+                                            (json.dumps(sorted(words)),)):
+        found.setdefault(item_id, set()).add(word)
+    return found
+
+def members(connection, subjects):
+    # 這些東西底下的每一條知識：{編號: 東西}
+    return dict(connection.execute('SELECT id, subject FROM vw_knowledge WHERE type IN (SELECT value FROM json_each(?)) AND subject IN (SELECT value FROM json_each(?))',
+                                   (KIND_LIST, json.dumps(sorted(subjects)))).fetchall())
+
+def item_count(connection):
+    return connection.execute('SELECT count(*) FROM vw_knowledge WHERE type IN (SELECT value FROM json_each(?))', (KIND_LIST,)).fetchone()[0]

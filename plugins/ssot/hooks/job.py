@@ -108,6 +108,7 @@ def shaped_op(given):
             'content': _text(raw, 'content', str), 'reason': _text(raw, 'reason', str),
             'uses': edge.shaped(raw.get('uses'), []), 'set_uses': isinstance(raw.get('uses'), list),
             'files': edge.shaped(raw.get('files'), []), 'set_files': isinstance(raw.get('files'), list),
+            'distinct': list(filter(lambda value: type(value) is int, edge.shaped(raw.get('distinct'), []))),
             **{key: [value.strip() for value in map(lambda value: edge.shaped(value, ''), edge.shaped(raw.get(key), []))] for key in CUE_KEYS},
             **{'set_' + key: isinstance(raw.get(key), list) for key in CUE_KEYS}, 'raw': raw}
 
@@ -118,6 +119,7 @@ class Batch:
     def __init__(self, connection, files, seen, chosen='', renew=lambda: None):
         self.connection, self.files, self.seen, self.refs, self.touched = connection, set(files), set(seen), {}, []
         self.model, self.renew, self.broken = next(filter(None, [chosen, model()])), renew, ''
+        self.prep = seek.prepared(connection)
 
 # 判斷：uses 的一項是什麼 → 編號照用；同一批 create 的代號換成編號（找不到是 0）；其他是 0
 TARGETS = {int: lambda batch, value: value, str: lambda batch, value: batch.refs.get(value, 0)}
@@ -150,9 +152,17 @@ def _counted(holder):
     # 改寫、刪掉時版本對不上（別的對話先改了，或編號不是知識）是 0 列
     return {0: CODES['version']}.get(holder['count'], '')
 
+def _same(batch, op):
+    # 新增前由程式核對有沒有重複：用這一條的名稱、面向、內容去比全部舊知識，找出跟它互相最像的那幾條（seek.same_as），
+    # 對得上的就退回（附上那幾條的完整內容，見 _related），請背景 AI 判斷：是同一件事就改寫那一條，確定不同才在 distinct 填編號再交。
+    # 判斷還是 AI 做，但程式保證它在判斷之前一定看過那幾條（不靠 AI 自己記得用同一個名稱）
+    said = ' '.join(filter(None, [op['subject'], op['aspect'], op['content']]))
+    found = seek.same_as(batch.connection, batch.prep, said, frozenset(op['distinct']))
+    return {True: '', False: CODES['maybe_same'] + ':' + ','.join(map(str, found))}[not found]
+
 def _create(batch, op):
     holder = {}
-    reason = first([lambda: edge.refused(lambda: holder.update(id=db.insert_item(batch.connection, op))),
+    reason = first([lambda: _same(batch, op), lambda: edge.refused(lambda: holder.update(id=db.insert_item(batch.connection, op))),
                     lambda: _uses(batch, holder['id'], op), lambda: _files(batch, holder['id'], op), lambda: _cues(batch, holder['id'], op)])
     return reason, lambda: (batch.refs.update({op['ref']: holder['id']}), batch.seen.add(holder['id']), batch.touched.append(holder['id']))
 
@@ -194,9 +204,14 @@ def explain(reason):
     return next(map(lambda rule: rule[1], filter(lambda rule: rule[0].search(reason), EXPLAINED)), text.fill(W['explain_other'], reason=reason))
 
 # ---- 被擋的再問一次 ----
+def _same_ids(reason):
+    # 被核對成可能重複時，對上的那幾條的編號（原因寫成 maybe_same:編號,編號）
+    return [int(value) for value in re.findall(r'\d+', reason.split(':', 1)[-1])][:len(reason) * reason.startswith(CODES['maybe_same'])]
+
 def _related(batch, rejected):
-    # 被擋的項目牽涉到的知識：它要改寫、刪掉、用到的編號，和新建時撞名的那一條
-    ids = [*(op['id'] for op, reason in rejected), *(value for op, reason in rejected for value in filter(lambda value: isinstance(value, int), op['uses']))]
+    # 被擋的項目牽涉到的知識：它要改寫、刪掉、用到的編號，新建時撞名的那一條，和核對成可能重複的那幾條
+    ids = [*(op['id'] for op, reason in rejected), *(value for op, reason in rejected for value in filter(lambda value: isinstance(value, int), op['uses'])),
+           *(value for op, reason in rejected for value in _same_ids(reason))]
     clashes = [row for op, reason in rejected for row in db.same_name(batch.connection, blank(op['subject']), blank(op['aspect']))]
     return db.items(batch.connection, [*ids, *(row['id'] for row in clashes)])
 
@@ -227,8 +242,9 @@ def rounds(batch, rejected):
 # 講到的東西要給全部：只給重點詞對上的，例「日落時天空是紅的」就看不到「天空｜顏色：藍」，會另外新增一條。
 # 給的是有講到、有對上的那幾條，不是整個知識庫，所以知識總數變多時，每一塊交出去的字不會跟著變多
 def _related_to(connection, part):
-    found = seek.chosen_each(connection, part['asks'])
-    named = [row['id'] for row in db.named(connection, seek.mentioned(connection, '\n'.join([part['previous'], part['conversation']])))]
+    found = seek.chosen_each(connection, [(turn.own_words(said), previous) for said, previous in part['asks']])
+    # 使用者自己點名的東西：那個東西的全部知識都給（主 AI 回答裡點名的，已經在上面當證據，不再整個給，回答很長、會講到很多東西）
+    named = [row['id'] for row in db.named(connection, seek.mentioned(connection, '\n'.join(turn.own_words(said) for said, previous in part['asks'])))]
     return db.items(connection, [*db.bound(connection, part['files']), *named, *found])
 
 def _asked_writer(connection, part, chosen, renew):

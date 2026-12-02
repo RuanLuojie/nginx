@@ -6,6 +6,8 @@ from . import edge, text
 T = text.config['turn']
 FILE_TOOLS = text.config['hook']['file_tools']
 PRIVATE = re.compile(T['private_pattern'], re.S | re.I)
+# 不是使用者自己打的字：成對的標籤包起來的一段（例：系統訊息、貼上的內容、指令的輸出）、<!-- --> 註解（例：附上的終端機）、> 開頭的引用行
+NOT_TYPED = [re.compile(pattern, re.S) for pattern in T['not_typed_patterns']]
 
 def _content(row):
     # 一則訊息的內容整理成清單（字串的內容當成一段文字）
@@ -20,6 +22,10 @@ def _file(piece):
     # 一次讀改檔案的工具呼叫指到的檔（不是讀改檔案的工具是空字串）
     field = edge.lookup(FILE_TOOLS, edge.peek(piece, ('name',), ''), '')
     return edge.peek(piece, ('input', field), '')
+
+def own_words(value):
+    # 使用者自己打的字：拿掉程式或 Claude Code 塞進來的、貼上的、引用的；找要給的知識時只看這些，貼上一大段不會帶出一大批知識
+    return functools.reduce(lambda done, pattern: pattern.sub('', done), NOT_TYPED, value).strip()
 
 def cleaned(value):
     # 拿掉 <private>…</private>，去掉頭尾空白
@@ -93,17 +99,6 @@ def material(part):
     files = next(filter(None, ['\n'.join(part['files']), T['no_files']]))
     previous = next(filter(None, [part['previous'], T['no_previous']]))
     return text.fill(T['previous'], previous=previous) + text.fill(T['template'], conversation=part['conversation'], files=files)
-
-def _asks(row):
-    # 這一列是不是使用者說的一句話（有文字；工具結果也是 user，但沒有文字）
-    return (edge.peek(row, ('type',), '') == 'user') & bool(_pieces([row], 'user', 'text'))
-
-def last_answer(path):
-    # 你送出這一句時，主 AI 上一則回覆的文字：從對話檔尾往前，到最後一句使用者的話為止，主 AI 寫的每一段文字（你這一句可能是在回它）。
-    # 只從檔尾往前讀到那一句，不讀整個對話檔（hook 有時限，對話檔可能很大）
-    rows = [edge.json_of(line, {}) for line in edge.tail_until(path, lambda line: _asks(edge.json_of(line, {})))]
-    texts = [edge.peek(piece, ('text',), '') for piece in _pieces(rows, 'assistant', 'text')]
-    return cleaned('\n'.join(texts))
 
 PROMPT = re.compile(r'"promptId"\s*:\s*"([^"\\]+)"')
 
