@@ -6,6 +6,17 @@
   "rule_sep": "\n\n---\n\n",
   "roles_file": "roles.jsonl",
   "reminded_file": "reminded.json",
+  "style_dir": "style",
+  "style_turns_file": "style-turns.json",
+  "style_page_file": "styles.html",
+  "style_command": "/wei:style",
+  "style_conversation_mark": "對話用",
+  "style_denied": "wei：只有使用者打 /wei:style 的時候才能存、刪風格；這次不是，不動風格資料夾。要存或刪，請使用者打 /wei:style。",
+  "style_page": "<!doctype html>\n<html lang=\"zh-Hant\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>我的風格</title>\n<style>\n:root { --paper: #f6f5f2; --card: #ffffff; --ink: #1d1d1f; --soft: #5b5b60; --line: rgba(0, 0, 0, .10); --mark: #2e6b34; }\nbody { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.7 system-ui, -apple-system, \"Segoe UI\", \"Microsoft JhengHei\", sans-serif; }\nmain { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }\nh1 { margin: 0 0 4px; font-size: 26px; }\n.lead { margin: 0 0 32px; color: var(--soft); }\nsection { margin-top: 40px; }\nh2 { margin: 0 0 12px; font-size: 21px; }\nh2 small { margin-left: 8px; font-size: 15px; font-weight: 400; color: var(--soft); }\n.mark { margin-left: 8px; font-size: 15px; color: var(--mark); }\narticle { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-top: 12px; }\n.date { margin: 0 0 8px; font-size: 15px; color: var(--soft); }\npre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }\n</style>\n</head>\n<body>\n<main>\n<h1>我的風格</h1>\n<p class=\"lead\">每個風格底下是你存的每一份範例，最新的在上面。要存、要刪，在 Claude 打 /wei:style。</p>\n{{sections}}\n</main>\n</body>\n</html>\n",
+  "style_page_section": "<section>\n<h2>{{name}}{{mark}}<small>{{count}} 份</small></h2>\n{{samples}}\n</section>\n",
+  "style_page_sample": "<article>\n<p class=\"date\">{{date}}</p>\n<pre>{{text}}</pre>\n</article>\n",
+  "style_page_mark": "<span class=\"mark\">對話用</span>",
+  "style_page_empty": "<p>還沒有任何風格。在 Claude 打 /wei:style，換行後貼上一段你認可的字，就能存成一個風格。</p>",
   "old_homes": [
     ".stress-runs"
   ],
@@ -18,7 +29,7 @@
     "<!--.*?-->",
     "(?m)^[ \\t]*>[^\\n]*$"
   ],
-  "core": "wei：照作者的思維做事。下面是 wei 的規則原文，每一條用 `---` 隔開，第一行是「名稱：目的」，規則之間用名稱互相指（太長時分成幾份交來，開頭寫「wei 的規則原文（續）」的也是），平常做事、寫字、放檔案、設計資料庫、寫程式時一直照著做，不用開子 AI。\n\n要照 wei 的 run 技能做（Skill：wei:run）的時間點：收到 wei 的「現在要對撞」提醒時，一定照做，不自己判斷這次要不要對撞，要不要對撞由找角色的子 AI 決定；使用者開口要你寫、要拿去用的一份字（例：自我簡介、信、LINE 訊息、README），交給使用者之前；結果不對、卻沒有錯誤訊息時。回覆、順手寫的註解不用審。需求進來時，先把它寫成 PLAN，寫入 PLAN 時就會收到提醒。\n\n漏掉的角色紀錄（一行一筆 JSON，找角色時當作候選）：{{roles}}",
+  "core": "wei：照作者的思維做事。下面是 wei 的規則原文，每一條用 `---` 隔開，第一行是「名稱：目的」（太長時分成幾份交來，開頭寫「wei 的規則原文（續）」的也是），平常做事時一直照著做。對撞時照 wei 的 run 技能做（Skill：wei:run）。\n\n漏掉的角色紀錄：{{roles}}\n\n文本風格的範例資料夾：{{style}}；所有風格的一覽頁：{{style_page}}",
   "plan_reminder": "wei：計畫定下來了（plan 模式核准，或 PLAN 檔、wei 的規則被寫入）。現在要對撞：照 wei 的 run 技能做（Skill：wei:run），要看的東西是這份計畫，屬於「審一樣東西」；不自己判斷這次要不要對撞，要不要對撞由找角色的子 AI 決定。使用者送出下一句話之前，再改 PLAN、規則不會再提醒。",
   "failure_reminder": "wei：剛才的工具執行失敗。現在要對撞：照 wei 的 run 技能做（Skill：wei:run），要看的東西是這次的失敗，屬於「過程中的問題」；不自己判斷這次要不要對撞，要不要對撞由找角色的子 AI 決定。"
 }

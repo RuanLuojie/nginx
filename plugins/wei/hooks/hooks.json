@@ -1,5 +1,5 @@
 {
-  "description": "wei：開對話時把要照 wei:run 做的時間點和 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份）；計畫定下來（每一句話之後只提醒一次）、工具執行失敗時提醒 Claude 現在要對撞",
+  "description": "wei：開對話時把要照 wei:run 做的時間點、風格範例資料夾的位置和 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份）；只有使用者打 /wei:style 時才放行寫入、刪除風格資料夾，碰到風格資料夾後重新產生一覽頁；計畫定下來（每一句話之後只提醒一次）、工具執行失敗時提醒 Claude 現在要對撞",
   "hooks": {
     "SessionStart": [
       {
@@ -55,9 +55,22 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
-        "matcher": "^ExitPlanMode$|^Write$|^Edit$",
+        "matcher": "^ExitPlanMode$|^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$",
         "hooks": [
           {
             "type": "command",

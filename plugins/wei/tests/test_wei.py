@@ -98,7 +98,7 @@ class Reminders(unittest.TestCase):
 
     def test_plan_file_written_any_path_style(self):
         for path in ('D:\\work\\app\\PLAN.md', '/home/u/app/PLAN.md', 'PLAN.md'):
-            for tool in ('Write', 'Edit'):
+            for tool in ('Write', 'Edit', 'MultiEdit'):
                 output = run({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": {"file_path": path}, "session_id": tool + path})
                 self.assertEqual(context(output), TEXT['plan_reminder'], (tool, path))
 
@@ -168,6 +168,81 @@ class Reminders(unittest.TestCase):
         self.assertEqual(run(''), {})
 
 
+class Style(unittest.TestCase):
+    # 文本風格：只有使用者打 /wei:style 的這一句和下一句才能寫入、刪除風格資料夾；碰到風格資料夾後重新產生一覽頁
+    STYLE = DATA / TEXT['style_dir']
+
+    def setUp(self):
+        shutil.rmtree(self.STYLE, ignore_errors=True)
+        (DATA / TEXT['style_turns_file']).unlink(missing_ok=True)
+
+    def say(self, session, prompt):
+        return run({'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'prompt': prompt})
+
+    def write(self, session, path, **extra):
+        return run(dict({'hook_event_name': 'PreToolUse', 'tool_name': 'Write', 'session_id': session, 'tool_input': {'file_path': str(path), 'content': 'x'}}, **extra))
+
+    def denied(self, output):
+        return output.get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
+
+    def test_session_start_tells_where_styles_are(self):
+        given = context(run({'hook_event_name': 'SessionStart', 'source': 'startup'}, '0'))
+        self.assertIn(str(self.STYLE), given)
+        self.assertIn(str(self.STYLE / TEXT['style_page_file']), given)
+        self.assertLess(given.index(str(self.STYLE)), given.index(TEXT['rule_sep']))
+        self.assertIn('還沒有任何風格', (self.STYLE / TEXT['style_page_file']).read_text(encoding='utf-8'))
+
+    def test_only_after_the_style_command(self):
+        target = self.STYLE / '公司回信' / '20261203-153000-01.md'
+        self.say('A', '幫我回這封信')
+        self.assertTrue(self.denied(self.write('A', target)))
+        self.say('A', '/wei:style\n您好，感謝來信。')
+        self.assertFalse(self.denied(self.write('A', target)))
+        # 下一句直接在對話裡回答存進哪個風格，也放行
+        self.say('A', '存進公司回信')
+        self.assertFalse(self.denied(self.write('A', target)))
+        # 再下一句就不放行
+        self.say('A', '好')
+        self.assertTrue(self.denied(self.write('A', target)))
+        # 別段對話不受影響
+        self.assertTrue(self.denied(self.write('B', target)))
+
+    def test_bash_and_other_paths(self):
+        self.say('C', '刪掉風格')
+        for command in ('rm -rf "%s"' % self.STYLE.as_posix(), 'rm -rf ~/.claude/plugins/data/wei-nginx/style/小說', 'Remove-Item "%s"' % str(self.STYLE / 'a')):
+            self.assertTrue(self.denied(run({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'session_id': 'C', 'tool_input': {'command': command}})), command)
+        # 碰不到風格資料夾的不擋
+        self.assertEqual(self.write('C', DATA.parent / 'other' / 'a.md'), {})
+        self.assertEqual(run({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'session_id': 'C', 'tool_input': {'command': 'npm test'}}), {})
+
+    def test_sub_ai_is_always_blocked(self):
+        self.say('D', '/wei:style\n一段字')
+        self.assertTrue(self.denied(self.write('D', self.STYLE / 'a' / 'b.md', agent_id='a1')))
+
+    def test_broken_record_blocks(self):
+        DATA.mkdir(parents=True, exist_ok=True)
+        (DATA / TEXT['style_turns_file']).write_text('not json', encoding='utf-8')
+        self.assertTrue(self.denied(self.write('E', self.STYLE / 'a' / 'b.md')))
+
+    def test_page_shows_every_sample(self):
+        folder = self.STYLE / '公司回信'
+        folder.mkdir(parents=True)
+        (folder / '20261201-090000-01.md').write_text('您好，<謝謝> & 再會\n第二行', encoding='utf-8')
+        (folder / '20261203-153000-01.md').write_text('較新的一份', encoding='utf-8')
+        (folder / TEXT['style_conversation_mark']).write_text('', encoding='utf-8')
+        (self.STYLE / '小說').mkdir()
+        run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'session_id': 'F', 'tool_input': {'file_path': str(folder / '20261203-153000-01.md')}})
+        page = (self.STYLE / TEXT['style_page_file']).read_text(encoding='utf-8')
+        self.assertIn('公司回信', page)
+        self.assertIn('小說', page)
+        self.assertIn('2 份', page)
+        self.assertIn('2026-12-03 15:30', page)
+        self.assertIn('您好，&lt;謝謝&gt; &amp; 再會\n第二行', page)
+        self.assertLess(page.index('較新的一份'), page.index('您好'))
+        self.assertIn(TEXT['style_page_mark'], page)
+        self.assertNotIn('{{', page)
+
+
 def frontmatter(path):
     head = re.match(r'^---\n(.*?)\n---\n', path.read_text(encoding='utf-8'), re.S).group(1)
     return dict(line.split(': ', 1) for line in head.splitlines())
@@ -176,13 +251,15 @@ def frontmatter(path):
 class Declarations(unittest.TestCase):
     def test_hooks_point_at_the_script(self):
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
-        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "SessionEnd", "PostToolUse", "PostToolUseFailure"})
+        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "SessionEnd", "PreToolUse", "PostToolUse", "PostToolUseFailure"})
         for event in hooks.values():
             for group in event:
                 for hook in group['hooks']:
                     self.assertEqual(hook['command'], '${user_config.python}')
                     self.assertEqual(hook['args'][:2], ['-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py'])
-        self.assertEqual(hooks['PostToolUse'][0]['matcher'], '^ExitPlanMode$|^Write$|^Edit$')
+        writers = '^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$'
+        self.assertEqual(hooks['PreToolUse'][0]['matcher'], writers)
+        self.assertEqual(hooks['PostToolUse'][0]['matcher'], '^ExitPlanMode$|' + writers)
 
     def test_session_start_has_one_hook_per_part(self):
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']['SessionStart'][0]['hooks']
@@ -204,6 +281,13 @@ class Declarations(unittest.TestCase):
             self.assertEqual(meta['tools'], 'Read, Grep, Glob, WebFetch')
             self.assertEqual(meta['model'], 'sonnet')
             self.assertEqual(meta['omitClaudeMd'], 'true')
+
+    def test_style_skill(self):
+        self.assertEqual(frontmatter(ROOT / 'skills' / 'style' / 'SKILL.md')['name'], 'style')
+        skill = (ROOT / 'skills' / 'style' / 'SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('AskUserQuestion', skill)
+        self.assertIn('$ARGUMENTS', skill)
+        self.assertIn(TEXT['style_conversation_mark'], skill)
 
     def test_skill_uses_the_sub_ais(self):
         skill = (ROOT / 'skills' / 'run' / 'SKILL.md').read_text(encoding='utf-8')
