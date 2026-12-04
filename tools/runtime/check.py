@@ -53,7 +53,10 @@ def run(event, index, hook, sample, data, cwd, **extra):
         problems.append(f'印出的不是 JSON：{text[:200]}')
     context = parsed.get('hookSpecificOutput', {}).get('additionalContext', '') if isinstance(parsed, dict) else ''
     problems += ['沒有交出 wei 的規則'] if (event, index) == ('SessionStart', 0) and not context.startswith('wei：') else []
-    problems += ['寫好草稿沒有交回撞的結果'] if '/drafts/' in draft and '## 草稿' not in context else []
+    # 寫好草稿：交給父 AI 的只說結果檔在哪，撞的結果寫在結果檔裡
+    result = pathlib.Path(data, 'results', 'check.md')
+    context = result.read_text(encoding='utf-8') if '/drafts/' in draft and str(result) in context and result.exists() else context
+    problems += ['寫好草稿沒有交回撞的結果'] if '/drafts/' in draft and '## 找角色的子 AI 交回的' not in context else []
     return [f'{label}｜{problem}' for problem in problems], context
 
 
