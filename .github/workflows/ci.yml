@@ -59,7 +59,8 @@ jobs:
           '
 
   # 挑出要發布的檔，再把 wei 自帶的 Python 放進去（tools/runtime/build.sh）；打成一包給下面的檢查和發布用
-  # 用 tar 打包，因為 GitHub 的成品上傳會弄丟執行權限，macOS、Linux 的 runtime/python 要有執行權限才啟動得了
+  # 打成 git（bundle），下面每台機器用 git clone 拿檔，跟使用者從市集裝外掛一樣（Claude Code 是 git clone 再複製）；
+  # git 也會留住 macOS、Linux 的 runtime/python 要的執行權限（GitHub 的成品上傳會弄丟）
   build:
     name: 打包
     needs: test
@@ -90,12 +91,17 @@ jobs:
 
       - name: 打包
         shell: bash
-        run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/release.tgz" release
+        run: |
+          cd "$RUNNER_TEMP/release"
+          git init -q -b release
+          git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -q -m release
+          git bundle create "$RUNNER_TEMP/release.bundle" release
 
       - uses: actions/upload-artifact@v4
         with:
           name: release
-          path: ${{ runner.temp }}/release.tgz
+          path: ${{ runner.temp }}/release.bundle
           retention-days: 7
 
   # 每個平台在自己的機器上，照 hooks.json 用自帶的 Python 跑 wei 的每一個 hook；有一個平台不過就不發布
@@ -118,15 +124,14 @@ jobs:
           name: release
           path: ${{ runner.temp }}
 
-      # 先進資料夾再解開：Windows 的路徑有「D:」，GNU tar 會把它當成另一台主機
-      - name: 解開
-        shell: bash
-        run: cd "$RUNNER_TEMP" && tar -xzf release.tgz
-
       - uses: actions/setup-python@v5
-        if: ${{ !matrix.platform.container }}
         with:
           python-version: '3.12'
+
+      # 跟使用者一樣用 git clone 拿檔；Windows 上 runtime/ 裡的 python（sh 腳本）和 python.exe 都要在
+      - name: git clone
+        shell: bash
+        run: git clone -q "$RUNNER_TEMP/release.bundle" "$RUNNER_TEMP/release"
 
       - name: 跑 wei 的每一個 hook
         if: ${{ !matrix.platform.container }}
@@ -154,9 +159,12 @@ jobs:
           name: release
           path: ${{ runner.temp }}
 
-      - name: 解開打包好的檔
+      # 拿打包好、各平台檢查過的那一份；拿掉 .git，下面寫入 release 時重新做成單一提交
+      - name: 拿打包好的檔
         shell: bash
-        run: cd "$RUNNER_TEMP" && tar -xzf release.tgz
+        run: |
+          git clone -q "$RUNNER_TEMP/release.bundle" "$RUNNER_TEMP/release"
+          rm -rf "$RUNNER_TEMP/release/.git"
 
       # 每個外掛跟現在的 release 比，決定這次發不發布（寫進 PUBLISH）
       - name: 比版本號
