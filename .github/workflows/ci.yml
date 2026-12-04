@@ -131,7 +131,9 @@ jobs:
       # 跟使用者一樣用 git clone 拿檔；Windows 上 runtime/ 裡的 python（sh 腳本）和 python.exe 都要在
       - name: git clone
         shell: bash
-        run: git clone -q "$RUNNER_TEMP/release.bundle" "$RUNNER_TEMP/release"
+        run: |
+          git clone -q -b release "$RUNNER_TEMP/release.bundle" "$RUNNER_TEMP/release"
+          test -f "$RUNNER_TEMP/release/.claude-plugin/marketplace.json" || { echo "::error::clone 下來的 release 是空的"; exit 1; }
 
       - name: 跑 wei 的每一個 hook
         if: ${{ !matrix.platform.container }}
@@ -163,7 +165,8 @@ jobs:
       - name: 拿打包好的檔
         shell: bash
         run: |
-          git clone -q "$RUNNER_TEMP/release.bundle" "$RUNNER_TEMP/release"
+          git clone -q -b release "$RUNNER_TEMP/release.bundle" "$RUNNER_TEMP/release"
+          test -f "$RUNNER_TEMP/release/.claude-plugin/marketplace.json" || { echo "::error::clone 下來的 release 是空的，不發布"; exit 1; }
           rm -rf "$RUNNER_TEMP/release/.git"
 
       # 每個外掛跟現在的 release 比，決定這次發不發布（寫進 PUBLISH）
