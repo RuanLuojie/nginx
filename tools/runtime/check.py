@@ -58,12 +58,15 @@ def run(event, index, hook, sample, data, cwd, **extra):
 
 
 def finds_running_claude():
-    # wei 用正在跑的那支 Claude Code 開子 AI：在這台機器上找一個叫 claude-check 的程序（複製本機的 Python 改名），
-    # 把它的編號給 CLAUDE_PID，寫好草稿後子 AI 應該是用它開的；它其實是 Python，不認得 -p，錯誤訊息裡會有它的路徑
-    source = pathlib.Path(sys.executable)
-    fake = source.with_name('claude-check' + source.suffix)
+    # wei 用正在跑的那支 Claude Code 開子 AI：在這台機器上跑一個叫 claude-check 的程序，把它的編號給 CLAUDE_PID，
+    # 寫好草稿後子 AI 應該是用它開的。它不認得 -p 會馬上結束，wei 交回的「沒有交回」那一行寫著用的執行檔。
+    # macOS 的 Python 是一支會換成 Python.app 的小程式，程序的執行檔就不是 claude-check 了，所以 macOS 改用系統的 sleep
+    source = pathlib.Path({'darwin': '/bin/sleep'}.get(sys.platform, sys.executable))
+    wait = {'darwin': ['120']}.get(sys.platform, ['-c', 'import time; time.sleep(120)'])
+    fake = pathlib.Path(tempfile.gettempdir(), 'claude-check' + source.suffix)
+    fake = {'darwin': fake}.get(sys.platform, source.with_name('claude-check' + source.suffix))
     shutil.copy(source, fake)
-    process = subprocess.Popen([str(fake), '-c', 'import time; time.sleep(120)'])
+    process = subprocess.Popen([str(fake), *wait])
     hook = next(hook for group in hooks['PostToolUse'] for hook in group['hooks'])
     try:
         with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as cwd:
@@ -72,8 +75,10 @@ def finds_running_claude():
         process.kill()
         process.wait()
         fake.unlink()
-    # 真的用它開了：Python 不認得 -p，會印出 usage；只寫了它的名字、卻沒開起來的不算
-    return problems + ([] if 'claude-check' in context and 'usage' in context.lower() else [f'{platform}｜找 Claude Code｜子 AI 不是用 CLAUDE_PID 那支開的：{context[-300:]}'])
+    # 真的用它開了：交回的那一行寫著 claude-check 的完整路徑，而且不是「開不起來」
+    # macOS 的暫存資料夾 /var 其實是 /private/var，系統回的是後者，所以兩種寫法都認
+    started = any(name in context for name in {str(fake), os.path.realpath(fake)}) and '開不起來' not in context
+    return problems + ([] if started else [f'{platform}｜找 Claude Code｜子 AI 不是用 CLAUDE_PID 那支開的：{context[-300:]}'])
 
 
 failures = [f'{platform}｜{event}｜檢查沒有這種事件的輸入' for event in hooks if event not in SAMPLES]

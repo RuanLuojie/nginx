@@ -235,7 +235,8 @@ class Collide(unittest.TestCase):
     def test_failed_sub_ai_is_reported(self):
         say('C4', '問題')
         given = context(self.draft('C4', FAKE_FAIL='1'))
-        self.assertIn(TEXT['no_answer'], given)
+        self.assertIn(TEXT['no_answer'].split('（')[0], given)
+        self.assertIn(str(FAKE_BIN / 'claude'), given)
         self.assertIn('壞掉了', given)
         self.assertEqual(self.stop('C4'), {})
 

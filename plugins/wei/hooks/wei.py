@@ -185,7 +185,7 @@ def ask(binary, prompt_name, prompt):
     tools = ','.join(TEXT['child_tools'])
     args = [binary, '-p', '--safe-mode', '--model', TEXT['model'], '--tools', tools, '--allowedTools', tools,
             '--no-session-persistence', '--system-prompt', read_text(PROMPTS / prompt_name), prompt]
-    done = subprocess.CompletedProcess(args, 1, '', TEXT['child_failed'].replace('{{binary}}', binary))
+    done = subprocess.CompletedProcess(args, 1, '', TEXT['child_failed'])
     with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
         DATA.mkdir(parents=True, exist_ok=True)
         done = subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, cwd=str(DATA), text=True, encoding='utf-8', errors='replace',
@@ -193,7 +193,7 @@ def ask(binary, prompt_name, prompt):
     # capture_output 加 text，stdout、stderr 一定是字串
     said = done.stdout.strip()
     error = (done.stderr.strip() + ' ' + said)[:TEXT['error_limit']]
-    return {True: said, False: TEXT['no_answer'] + error}[all([done.returncode == 0, bool(said)])]
+    return {True: said, False: TEXT['no_answer'].replace('{{binary}}', binary) + error}[all([done.returncode == 0, bool(said)])]
 
 
 def rule_texts():
