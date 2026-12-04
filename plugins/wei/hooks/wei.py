@@ -1,11 +1,13 @@
-# wei 的 hook：開對話時把 rules/ 底下每一條規則的原文交給父 AI（主對話的 Claude），並清掉 stress 留下的東西。
-# 對撞不由父 AI 判斷：使用者送出一句話時記下這句話和時間；父 AI 這一句話第一次結束回覆前（Stop），程式寫材料檔、擋下它，
-# 要它開 wei:finder 讀材料檔，照找角色的子 AI 交回的角色開 wei:role；之後每次結束都從對話紀錄檢查有沒有照做，少了就再擋，同一句話最多擋 3 次。
+# wei 的 hook：開對話時把 rules/ 底下每一條規則的原文交給父 AI（主對話的 Claude），並清掉舊版留下的東西。
+# 對撞做完，答案才出現在對話框：父 AI 每次要回覆，先用 Write 把要回的字寫進草稿檔；寫好時（PostToolUse）程式拿草稿寫材料檔，
+# 自己用正在跑的那支 Claude Code 開沒有記憶的子 AI（找角色、只找漏掉的、每個角色一個同時開），撞完刪掉草稿、把結果交給父 AI，父 AI 才回覆。
+# 這一句話還沒撞過就要結束回覆（Stop），擋下要它先寫草稿，同一句話最多擋 3 次。
 # 這一句話還沒寫 PLAN，就不讓父 AI 用 Write、Edit 改對話資料夾底下的檔。
 # 文本風格：只有使用者打 `/wei:style` 的那一句（和它的下一句，讓他可以直接在對話裡回答存進哪個風格）才能寫入、刪除風格資料夾；
 # 其他時候 Claude 和子 AI 碰到風格資料夾的寫入、刪除，程式擋下；風格資料夾有變動就重新產生一覽頁 styles.html。
-# 規則：不用 if、三元、try、match、and/or；一個判斷寫成一張表。外部依賴（輸入的 JSON、檔案）只在「邊界」那一段處理。
-import contextlib, functools, html, itertools, json, os, pathlib, re, shutil, sys, time
+# 規則：不用 if、三元、try、match、and/or；一個判斷寫成一張表。外部依賴（輸入的 JSON、檔案、子程序）只在「邊界」那一段處理。
+import contextlib, ctypes, functools, html, itertools, json, os, pathlib, re, shutil, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 TEXT = json.loads((HERE.parent / 'text' / 'wei.json').read_text(encoding='utf-8'))
@@ -16,7 +18,9 @@ STYLE_TURNS = DATA / TEXT['style_turns_file']
 STYLE_PAGE = STYLE / TEXT['style_page_file']
 TURNS = DATA / TEXT['turns_dir']
 MATERIALS = DATA / TEXT['materials_dir']
-AGENT_TOOLS = ('Agent', 'Task')
+DRAFTS = DATA / TEXT['drafts_dir']
+RUNS = DATA / TEXT['runs_dir']
+PROMPTS = HERE.parent / TEXT['prompts_dir']
 WRITE_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
 CHANGE_TOOLS = WRITE_TOOLS + ('Bash', 'PowerShell')
 
@@ -83,11 +87,12 @@ def read_rule(path):
 
 
 def load_turn(session):
-    # 這段對話最近一句使用者的話：{prompt: 打的字, time: 送出的時間（秒）, iso: 同一刻的 UTC 時間字, blocks: 這句話之後擋過幾次}
-    # <remarks>外部依賴缺陷：檔案不在、讀不到時丟 OSError；內容壞掉時丟 ValueError、TypeError；都當成還沒記過</remarks>
-    with contextlib.suppress(OSError, ValueError, TypeError):
+    # 這段對話最近一句使用者的話：{prompt: 打的字, time: 送出的時間（秒）, iso: 同一刻的 UTC 時間字, blocks: 這句話之後擋過幾次, collided: 這句話之後撞過沒有}
+    # <remarks>外部依賴缺陷：檔案不在、讀不到時丟 OSError；內容壞掉時丟 ValueError、TypeError、KeyError；都當成還沒記過；
+    # 0.4.0 記的沒有 collided，當成還沒撞過</remarks>
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
         turn = dict(json.loads((TURNS / (session + '.json')).read_text(encoding='utf-8')))
-        return {'prompt': str(turn['prompt']), 'time': float(turn['time']), 'iso': str(turn['iso']), 'blocks': int(turn['blocks'])}
+        return {'prompt': str(turn['prompt']), 'time': float(turn['time']), 'iso': str(turn['iso']), 'blocks': int(turn['blocks']), 'collided': bool(turn.get('collided', False))}
     return {}
 
 
@@ -106,11 +111,8 @@ def write_material(path, text):
 
 
 def forget(session):
-    # 對話結束：這段對話記下的那一句話和材料檔都不用了
-    # <remarks>外部依賴缺陷：刪不掉時丟 OSError；留著也只是佔一點空間，下次同一段對話送出一句話就會蓋掉</remarks>
-    with contextlib.suppress(OSError):
-        (TURNS / (session + '.json')).unlink(missing_ok=True)
-        (MATERIALS / (session + '.md')).unlink(missing_ok=True)
+    # 對話結束：這段對話記下的那一句話、材料檔、沒撞到的草稿都不用了；刪不掉的留著也只是佔一點空間，下次同一段對話會蓋掉
+    [remove(folder / (session + suffix)) for folder, suffix in ((TURNS, '.json'), (MATERIALS, '.md'), (DRAFTS, '.md'), (RUNS, '.md'))]
 
 
 def mtime(path):
@@ -128,6 +130,68 @@ def parse_line(line):
     return {}
 
 
+def remove(path):
+    # <remarks>外部依賴缺陷：刪不掉時丟 OSError；草稿留著的話，下一次父 AI 用 Write 新建會被要求先讀，照樣寫得進去</remarks>
+    with contextlib.suppress(OSError):
+        pathlib.Path(path).unlink(missing_ok=True)
+
+
+def exe_windows(pid):
+    # Windows：用 QueryFullProcessImageNameW 問這個程序的執行檔（只要查詢權限 0x1000）
+    kernel = ctypes.WinDLL('kernel32')
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    size = ctypes.c_uint32(32768)
+    name = ctypes.create_unicode_buffer(size.value)
+    kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+    kernel.CloseHandle(handle)
+    return name.value
+
+
+def exe_linux(pid):
+    return os.readlink('/proc/%d/exe' % pid)
+
+
+def exe_mac(pid):
+    return subprocess.run(['ps', '-o', 'comm=', '-p', str(pid)], capture_output=True, stdin=subprocess.DEVNULL, text=True).stdout.strip()
+
+
+# 判斷：哪一種系統 → 怎麼問一個程序的執行檔
+EXE_OF = {'win32': exe_windows, 'linux': exe_linux, 'darwin': exe_mac}
+
+
+def running_claude():
+    # 正在跑這段對話的那支 Claude Code（環境變數 CLAUDE_PID 那個程序）的執行檔；問不到、或那個程序不是 claude（例：用 node 跑的），就用 PATH 上的 claude
+    # <remarks>外部依賴缺陷：沒有 CLAUDE_PID、不是數字時 int() 丟 ValueError；程序不在、沒權限時丟 OSError；
+    # Windows 的 kernel32 叫不到時丟 AttributeError 或 OSError；都改用 PATH 上的 claude</remarks>
+    found = ''
+    with contextlib.suppress(ValueError, OSError, AttributeError, TypeError):
+        found = str(EXE_OF.get(sys.platform, lambda pid: '')(int(os.environ.get('CLAUDE_PID', ''))))
+    on_path = shutil.which('claude')
+    fallback = {True: str(on_path), False: 'claude'}[bool(on_path)]
+    return {True: found, False: fallback}[os.path.basename(found).lower().startswith('claude')]
+
+
+def ask(binary, prompt_name, prompt):
+    # 開一個沒有記憶的子 AI（--safe-mode 不載 CLAUDE.md、記憶、技能、外掛、hook、MCP），只能讀檔、搜尋、讀網頁，交回它回的字
+    # <remarks>外部依賴缺陷：執行檔不在時丟 OSError；超過時限丟 TimeoutExpired（SubprocessError 的一種，子程序會被收掉）；
+    # 參數裡有不能交給系統的字元時丟 ValueError；都當成這個子 AI 沒有交回</remarks>
+    tools = ','.join(TEXT['child_tools'])
+    args = [binary, '-p', '--safe-mode', '--model', TEXT['model'], '--tools', tools, '--allowedTools', tools,
+            '--no-session-persistence', '--system-prompt', read_text(PROMPTS / prompt_name), prompt]
+    done = subprocess.CompletedProcess(args, 1, '', TEXT['child_failed'])
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        DATA.mkdir(parents=True, exist_ok=True)
+        done = subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, cwd=str(DATA), text=True, encoding='utf-8', errors='replace',
+                              timeout=TEXT['child_timeout'], creationflags={'win32': 0x08000000}.get(sys.platform, 0))
+    # capture_output 加 text，stdout、stderr 一定是字串
+    said = done.stdout.strip()
+    error = (done.stderr.strip() + ' ' + said)[:TEXT['error_limit']]
+    return {True: said, False: TEXT['no_answer'] + error}[all([done.returncode == 0, bool(said)])]
+
+
 def rule_texts():
     # 外掛裡 rules/ 底下每一條規則的原文，一條一個檔，照檔名排（規則之間不分先後，排序只是讓每次交出去的一樣）；不另外抄一份
     return [read_rule(path) for path in sorted((HERE.parent / TEXT['rules_dir']).glob('*.md'))]
@@ -135,10 +199,12 @@ def rule_texts():
 
 def clean_old():
     # stress 留下的（家目錄的 .stress-runs/、Claude Code 給 stress 放資料的那幾個資料夾）都是舊流程的資料，wei 用不到，清掉；
+    # wei 0.3.0 在自己資料夾留下的檔（reminded.json）0.4.0 起用不到，也刪掉；
     # 只清這幾個名字，別的外掛的資料不碰；沒有就不做事，所以每次開對話都可以重做。rmtree 加 ignore_errors 不丟例外
     homes = [pathlib.Path.home() / name for name in TEXT['old_homes']]
     data = [DATA.parent / name for name in TEXT['old_data']]
     [shutil.rmtree(path, ignore_errors=True) for path in homes + data]
+    [remove(DATA / name) for name in TEXT['old_files']]
 
 
 # ---- 每種事件要給的東西 ----
@@ -159,9 +225,10 @@ def pack(parts, rule):
             False: lambda: parts + [TEXT['part_head'] + TEXT['rule_sep'] + rule]}[fits]()
 
 
-def parts(rules):
-    # 第一份是說明、紀錄位置、風格資料夾位置，接著是每一條規則；Claude Code 每個 hook 一次最多收 10,000 字，所以分成幾份，每個 hook 交一份
-    core = TEXT['core'].replace('{{roles}}', str(ROLES)).replace('{{style}}', str(STYLE)).replace('{{style_page}}', str(STYLE_PAGE))
+def parts(rules, session):
+    # 第一份是說明、草稿檔、紀錄位置、風格資料夾位置，接著是每一條規則；Claude Code 每個 hook 一次最多收 10,000 字，所以分成幾份，每個 hook 交一份
+    core = (TEXT['core'].replace('{{draft}}', str(DRAFTS / (session + '.md'))).replace('{{runs}}', str(RUNS / (session + '.md')))
+            .replace('{{roles}}', str(ROLES)).replace('{{style}}', str(STYLE)).replace('{{style_page}}', str(STYLE_PAGE)))
     return functools.reduce(pack, filter(None, rules), [core])
 
 
@@ -252,122 +319,122 @@ def blocks_of(entry):
     return dicts(as_list(as_dict(entry.get('message')).get('content')))
 
 
-def strings(value):
-    # 一個值裡所有的字，照順序攤平
-    table = {dict: lambda item: [text for part in item.values() for text in strings(part)],
-             list: lambda item: [text for part in item for text in strings(part)],
-             str: lambda item: [item]}
-    return table.get(type(value), lambda item: [])(value)
+def role_rows(text):
+    # 找角色的子 AI 交回的「### 角色」下面一個角色一行「角色｜要做成的事｜依據」，到空行為止；「零個」「無」「需求還不完整」那種行沒有「｜」，不算角色
+    sections = re.split(r'(?m)^### 角色[ \t]*$', text)[1:]
+    lines = [line for section in sections for line in section.strip().split('\n\n')[0].splitlines()]
+    return [(cells + [''])[:2] for cells in ([cell.strip() for cell in line.split('｜')] for line in filter(lambda line: '｜' in line, map(str.strip, lines)))]
 
 
-def same_path(text, path):
-    # 路徑照字串比，斜線方向、大小寫、頭尾空白都不管
-    return text.strip().replace('\\', '/').lower() == str(path).replace('\\', '/').lower()
+def collision_rules():
+    # 對撞規則原文裡講找角色的子 AI、講角色的子 AI 的那兩條，照抄；規則改了就跟著改
+    rule = read_rule(HERE.parent / TEXT['rules_dir'] / TEXT['collision_rule'])
+    heads = tuple('* ' + head for head in TEXT['rule_heads'])
+    return '\n'.join(filter(lambda line: line.startswith(heads), rule.splitlines()))
 
 
-def agent_calls(entries, agent):
-    # 這一句話之後開 agent（wei:finder 或 wei:role）的每一次呼叫的 prompt
-    blocks = [block for entry in entries for block in blocks_of(entry)]
-    uses = filter(lambda block: all([block.get('type') == 'tool_use', block.get('name') in AGENT_TOOLS, as_dict(block.get('input')).get('subagent_type') == agent]), blocks)
-    return [str(as_dict(block.get('input')).get('prompt', '')) for block in uses]
-
-
-def role_names(section):
-    # 「### 角色」下面一個角色一行「角色｜要做成的事｜依據」，到空行為止；「零個」「無」「需求還不完整」那種行沒有「｜」，不算角色
-    lines = section.strip().split('\n\n')[0].splitlines()
-    return [line.split('｜')[0].strip() for line in filter(lambda line: '｜' in line, map(str.strip, lines))]
-
-
-NOTE_ID = re.compile(r'<tool-use-id>([^<]+)</tool-use-id>')
-
-
-def finder_ids(entries):
-    # 這一句話之後開 wei:finder 的每一次呼叫的編號
-    blocks = [block for entry in entries for block in blocks_of(entry)]
-    uses = filter(lambda block: all([block.get('type') == 'tool_use', block.get('name') in AGENT_TOOLS, as_dict(block.get('input')).get('subagent_type') == 'wei:finder']), blocks)
-    return {str(block.get('id', '')) for block in uses}
-
-
-def finder_texts(entry, ids):
-    # 一筆紀錄裡 wei:finder 交回的字：同步開的是那次呼叫的工具結果；背景開的是做完的通知（整筆是一段字），帶同一個 tool-use-id。
-    # 別的子 AI 交回的、工具輸出裡印出來的字都不算，因為那不是找角色的子 AI 列的
-    results = filter(lambda block: all([block.get('type') == 'tool_result', block.get('tool_use_id') in ids]), blocks_of(entry))
-    said = as_dict(entry.get('message')).get('content')
-    notes = filter(lambda text: bool(set(NOTE_ID.findall(text)) & ids), [said][:int(isinstance(said, str))])
-    return [*(text for block in results for text in strings(block.get('content'))), *notes]
-
-
-def answers(entries):
-    # 找角色的子 AI 交回的每一份角色清單（背景開的在做完的通知裡，清單前面是 <result>），照順序
-    ids = finder_ids(entries)
-    texts = [text for entry in filter(lambda entry: entry.get('type') == 'user', entries) for text in finder_texts(entry, ids)]
-    return [role_names(section) for text in texts for section in re.split(r'(?m)^(?:<result>)?### 角色[ \t]*$', text)[1:]]
-
-
-def missing(entries, material):
-    # 還沒照做的地方；回 None 是找角色的子 AI 還沒交回（背景開的要等通知），先放行，等通知來了下一次結束再檢查
-    finders = agent_calls(entries, 'wei:finder')
-    lists = answers(entries)
-    roles = list(dict.fromkeys(name for names in lists for name in names))
-    roles_calls = agent_calls(entries, 'wei:role')
-    first = any(same_path(prompt, material) for prompt in finders)
-    second = len(list(filter(lambda prompt: str(material).replace('\\', '/').lower() in prompt.replace('\\', '/').lower(), finders))) >= 2
-    # 一個 wei:role 只能有一個角色：prompt 含這個角色名，不含清單上其他角色名（名字被包在這個名字裡的不算，例：「父 AI」包在「想鑽漏洞的父 AI」裡）
-    others = lambda name: list(filter(lambda other: other not in name, roles))
-    alone = lambda name: any(all([name in prompt, not any(other in prompt for other in others(name))]) for prompt in roles_calls)
-    lacking = [TEXT['missing_role'] + name for name in filter(lambda name: not alone(name), roles)]
-    # 判斷：第一個找角色的子 AI 有沒有開、交回了沒、有沒有角色、第二個開了沒、每個角色開了沒
-    rows = [(not first, [TEXT['missing_finder']]),
-            (not lists, None),
-            (not roles, []),
-            (not second, [TEXT['missing_second']]),
-            (len(lists) < 2, None),
-            (True, lacking)]
-    return next(map(lambda row: row[1], filter(lambda row: row[0], rows)))
-
-
-def material_text(event, turn, session):
-    # 審一樣東西的材料：東西本身是父 AI 這次的回覆，目的是回應使用者這一句話，用的人是使用者；這句話之後改過的檔；漏掉的角色紀錄；對撞規則裡給子 AI 的那兩條
+def material_text(event, turn, draft):
+    # 審一樣東西的材料：東西本身是父 AI 這次的草稿，目的是回應使用者這一句話，用的人是使用者；這句話之後改過的檔；漏掉的角色紀錄；對撞規則裡給子 AI 的那兩條
     entries = entries_since(event, turn['iso'])
     used = any(block.get('name') in CHANGE_TOOLS for entry in entries for block in blocks_of(entry))
     files = {True: lambda: newer_files(str(event.get('cwd', '')), turn['time']), False: list}[used]()[:TEXT['list_limit']]
-    rule = read_rule(HERE.parent / TEXT['rules_dir'] / TEXT['collision_rule'])
-    heads = tuple('* ' + head for head in TEXT['rule_heads'])
-    rules = '\n'.join(filter(lambda line: line.startswith(heads), rule.splitlines()))
     listed = {True: '\n'.join('- ' + path for path in files), False: TEXT['no_files']}[bool(files)]
-    return (TEXT['material'].replace('{{reply}}', str(event.get('last_assistant_message', '')))
+    return (TEXT['material'].replace('{{reply}}', draft)
             .replace('{{prompt}}', turn['prompt']).replace('{{files}}', listed)
-            .replace('{{roles}}', str(ROLES)).replace('{{rules}}', rules))
+            .replace('{{roles}}', str(ROLES)).replace('{{rules}}', collision_rules()))
+
+
+def collide_rows(binary, material, rows):
+    # 每個角色開一個角色的子 AI，全部同時開，照順序交回
+    prompt = lambda row: TEXT['role_prompt'].replace('{{name}}', row[0]).replace('{{goal}}', row[1]).replace('{{material}}', str(material))
+    with ThreadPoolExecutor(max(1, len(rows))) as pool:
+        return list(pool.map(lambda row: ask(binary, TEXT['role_prompt_file'], prompt(row)), rows))
+
+
+def collide(material):
+    # 照對撞規則的順序撞：找角色、列出角色就再找一次漏掉的、兩次的角色去掉重複後每個角色一個子 AI 同時撞；交回找角色的字和每個角色交回的字
+    binary = running_claude()
+    first = ask(binary, TEXT['finder_prompt_file'], str(material))
+    listed = role_rows(first)
+    second_prompt = TEXT['second_prompt'].replace('{{material}}', str(material)).replace('{{listed}}', '\n'.join('｜'.join(row) for row in listed))
+    second = {True: lambda: ask(binary, TEXT['finder_prompt_file'], second_prompt), False: lambda: ''}[bool(listed)]()
+    named = {}
+    [named.setdefault(row[0], row) for row in listed + role_rows(second)]
+    rows = list(named.values())
+    finder = '\n\n'.join(filter(None, [first, second]))
+    return finder, rows, collide_rows(binary, material, rows)
+
+
+def report(head, finder, rows, said):
+    # 交給父 AI 的結果：開頭的說明、找角色的子 AI 交回的、每個角色交回的（標出是哪個角色）
+    answers = ''.join(TEXT['role_answer'].replace('{{name}}', row[0]).replace('{{answer}}', text) for row, text in zip(rows, said))
+    return head + TEXT['finder_answer'].replace('{{answer}}', finder) + answers
+
+
+def collided(session):
+    # 這一句話撞過了：之後結束回覆就放行
+    turn = dict({'prompt': '', 'time': time.time(), 'iso': now_iso(), 'blocks': 0}, **load_turn(session))
+    save_turn(session, dict(turn, collided=True))
+
+
+def collide_draft(event, path):
+    # 父 AI 寫好草稿：拿草稿寫材料、撞、刪掉草稿，把草稿原文和撞的結果交給父 AI
+    session = str(event.get('session_id', ''))
+    turn = dict({'prompt': '', 'time': time.time(), 'iso': now_iso(), 'blocks': 0}, **load_turn(session))
+    draft = read_text(path)
+    material = MATERIALS / (session + '.md')
+    write_material(material, material_text(event, turn, draft))
+    finder, rows, said = collide(material)
+    remove(path)
+    collided(session)
+    return told('PostToolUse', report(TEXT['draft_done'].replace('{{draft}}', draft), finder, rows, said))
+
+
+def collide_one(binary, material, row):
+    # 補撞一個漏掉的角色：不開找角色的子 AI，只開這一個角色
+    return TEXT['single_role'], [row], collide_rows(binary, material, [row])
+
+
+def collide_run(event, path):
+    # 使用者打 /wei:run：父 AI 整理的材料加上對撞規則那兩條，撞完刪掉，把結果交給父 AI；
+    # 第一行是「角色：<角色>｜<要做成的事>」時只補撞這一個角色
+    session = str(event.get('session_id', ''))
+    lines = read_text(path).splitlines()
+    head = (lines + [''])[0]
+    single = head.startswith(TEXT['single_role_head'])
+    row = ([cell.strip() for cell in head[len(TEXT['single_role_head']):].split('｜')] + [''])[:2]
+    body = '\n'.join(lines[int(single):])
+    material = MATERIALS / (session + '.md')
+    write_material(material, TEXT['run_material'].replace('{{material}}', body).replace('{{roles}}', str(ROLES)).replace('{{rules}}', collision_rules()))
+    finder, rows, said = {True: lambda: collide_one(running_claude(), material, row), False: lambda: collide(material)}[single]()
+    remove(path)
+    collided(session)
+    return told('PostToolUse', report(TEXT['run_done'], finder, rows, said))
+
+
+def under(path, folder):
+    # path 在 folder 底下嗎：斜線方向、大小寫都不管
+    return str(path).replace('\\', '/').lower().startswith(folder.as_posix().lower().rstrip('/') + '/')
+
+
+def target_of(event):
+    # 這個工具寫的檔
+    tool_input = as_dict(event.get('tool_input'))
+    return str(tool_input.get('file_path', tool_input.get('notebook_path', '')))
 
 
 def block(reason):
     return {'decision': 'block', 'reason': reason}
 
 
-def first_stop(event, session, turn):
-    # 這一句話第一次結束：寫材料、擋下父 AI，要它照順序開子 AI
-    path = MATERIALS / (session + '.md')
-    write_material(path, material_text(event, turn, session))
-    save_turn(session, dict(turn, blocks=1))
-    return block(TEXT['stop_first'].replace('{{material}}', str(path)))
-
-
-def later_stop(event, session, turn):
-    # 之後再結束：從對話紀錄檢查有沒有照做；做完了、或找角色的子 AI 還沒交回，放行；少了就再擋
-    path = MATERIALS / (session + '.md')
-    lacking = missing(entries_since(event, turn['iso']), path)
+def stopped(event):
+    # 父 AI 要結束回覆：這一句話撞過就放行；還沒撞過就擋下，要它先寫草稿；擋滿 block_limit 次就放行，不讓對話卡死
+    session = str(event.get('session_id', ''))
+    turn = dict({'prompt': '', 'time': time.time(), 'iso': now_iso(), 'blocks': 0, 'collided': False}, **load_turn(session))
     def again():
         save_turn(session, dict(turn, blocks=turn['blocks'] + 1))
-        return block(TEXT['stop_missing'].replace('{{missing}}', '；'.join(lacking)).replace('{{material}}', str(path)))
-    return {True: again, False: dict}[bool(lacking)]()
-
-
-def stopped(event):
-    # 父 AI 要結束回覆：這一句話還沒擋過就擋下要它撞；擋過就檢查；擋滿 block_limit 次就放行，不讓對話卡死
-    session = str(event.get('session_id', ''))
-    turn = dict({'prompt': '', 'time': time.time(), 'iso': now_iso(), 'blocks': 0}, **load_turn(session))
-    step = {True: 'done', False: ['later', 'first'][turn['blocks'] == 0]}[turn['blocks'] >= TEXT['block_limit']]
-    return {'first': first_stop, 'later': later_stop, 'done': lambda event, session, turn: {}}[step](event, session, turn)
+        return block(TEXT['stop_draft'].replace('{{draft}}', str(DRAFTS / (session + '.md'))))
+    return {True: dict, False: again}[any([turn['collided'], turn['blocks'] >= TEXT['block_limit']])]()
 
 
 def plan_first(event):
@@ -379,16 +446,25 @@ def plan_first(event):
     since = turn.get('time', time.time())
     inside = all([bool(cwd), target.startswith(cwd.replace('\\', '/').lower().rstrip('/') + '/')])
     planned = lambda: any(os.path.basename(path) == TEXT['plan_file'] for path in newer_files(cwd, since))
-    asked = all([event.get('tool_name') in WRITE_TOOLS, inside, os.path.basename(target) != TEXT['plan_file'].lower(), 'time' in turn, 'agent_id' not in event])
+    asked = all([event.get('tool_name') in WRITE_TOOLS, inside, not under(target, DATA), os.path.basename(target) != TEXT['plan_file'].lower(), 'time' in turn, 'agent_id' not in event])
     denied = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': TEXT['plan_first_denied']}}
     return {True: lambda: {True: {}, False: denied}[planned()], False: dict}[asked]()
 
 
+def own_file(event):
+    # 父 AI 用 Write、Edit 寫 wei 要它寫的檔：草稿、/wei:run 的材料、漏掉的角色紀錄
+    target = target_of(event)
+    return all([event.get('tool_name') in WRITE_TOOLS, 'agent_id' not in event,
+                any([under(target, DRAFTS), under(target, RUNS), target.replace('\\', '/').lower() == ROLES.as_posix().lower()])])
+
+
 def guard(event):
-    # 碰到風格資料夾、又不是使用者打 `/wei:style` 的時候，擋下這個工具；不然看有沒有先寫 PLAN
+    # 碰到風格資料夾、又不是使用者打 `/wei:style` 的時候，擋下這個工具；寫 wei 要它寫的檔，直接放行、不跳權限詢問；不然看有沒有先寫 PLAN
     block_style = all([touches_style(event), not style_allowed(event)])
     denied = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': TEXT['style_denied']}}
-    return {True: lambda: denied, False: lambda: plan_first(event)}[block_style]()
+    allowed = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow'}}
+    step = next(filter(lambda row: row[0], [(block_style, lambda: denied), (own_file(event), lambda: allowed), (True, lambda: plan_first(event))]))
+    return step[1]()
 
 
 # 這一個 hook 交第幾份：hooks.json 開對話時開好幾個 hook，各帶一個數字；沒帶的是第 0 份
@@ -400,15 +476,15 @@ def session_start(event):
     make_data()
     # 一覽頁只由第 0 份的 hook 重新產生一次，其他幾份不重複寫
     {0: refresh_style_page}.get(PART, dict)()
-    mine = (parts(rule_texts()) + [''] * (PART + 1))[PART]
+    mine = (parts(rule_texts(), str(event.get('session_id', ''))) + [''] * (PART + 1))[PART]
     return {True: lambda: told('SessionStart', mine), False: dict}[bool(mine)]()
 
 
 def typed_sentence(event):
-    # 使用者自己打了一句話：記下是不是 `/wei:style`；記下這句話和時間，這一句話擋過的次數歸零
+    # 使用者自己打了一句話：記下是不是 `/wei:style`；記下這句話和時間，這一句話擋過的次數歸零、還沒撞過
     record_style_turn(event)
     session = str(event.get('session_id', ''))
-    turn = {'prompt': own_words(event.get('prompt', '')), 'time': time.time(), 'iso': now_iso(), 'blocks': 0}
+    turn = {'prompt': own_words(event.get('prompt', '')), 'time': time.time(), 'iso': now_iso(), 'blocks': 0, 'collided': False}
     save_turn(session, turn)
     # 記下的時間改用這個檔剛寫好的修改時間：之後拿來比的是別的檔的修改時間，作業系統記檔案時間的時鐘比 time.time() 粗，
     # 用 time.time() 比，剛改的檔可能被當成比這句話舊。寫不進去（修改時間是 0）就照原本的時間
@@ -436,9 +512,13 @@ def prompt_sent(event):
 
 
 def after_tool(event):
-    # 工具做完：碰到風格資料夾就重新產生一覽頁
+    # 工具做完：碰到風格資料夾就重新產生一覽頁；用 Write 寫好草稿就撞草稿，寫好 /wei:run 的材料就撞材料
     {True: refresh_style_page, False: dict}[touches_style(event)]()
-    return {}
+    target = target_of(event)
+    rows = [(all([event.get('tool_name') == 'Write', under(target, DRAFTS)]), collide_draft),
+            (all([event.get('tool_name') == 'Write', under(target, RUNS)]), collide_run),
+            (True, lambda event, target: {})]
+    return next(filter(lambda row: row[0], rows))[1](event, target)
 
 
 # 判斷：哪一種事件 → 哪一個處理。表上沒有的一律什麼都不給

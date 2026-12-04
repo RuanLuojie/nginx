@@ -15,11 +15,46 @@ DATA = HOME / '.claude' / 'plugins' / 'data' / 'wei-nginx'
 PARTS = 4
 
 
-def run(payload, *part):
+# 假的 claude：照系統提示分出是找角色還是角色的子 AI，記下每一次被叫的參數，交回固定的字；
+# FAKE_ROLES 是第一個找角色的子 AI 要列的角色（空的就回「零個」），FAKE_FAIL 有值就結束碼 1
+FAKE_BIN = WORK / 'bin'
+FAKE_LOG = WORK / 'calls.jsonl'
+FAKE = '''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+system = args[args.index('--system-prompt') + 1]
+prompt = args[-1]
+kind = '找角色' in system and 'finder' or 'role'
+with open(os.environ['FAKE_LOG'], 'a', encoding='utf-8') as log:
+    log.write(json.dumps({'kind': kind, 'args': args, 'cwd': os.getcwd()}, ensure_ascii=False) + '\\n')
+if os.environ.get('FAKE_FAIL'):
+    sys.stderr.write('壞掉了')
+    sys.exit(1)
+roles = os.environ.get('FAKE_ROLES', '')
+if kind == 'finder' and '只找漏掉的角色' in prompt:
+    print('### 角色\\n作者｜確認｜第 9 行\\n使用者｜重複的｜第 1 行')
+elif kind == 'finder':
+    print('### 角色\\n' + (roles.replace(';', '\\n') or '零個'))
+else:
+    print('### 問題\\n' + prompt.splitlines()[0] + '｜看不懂｜第 2 行')
+'''
+FAKE_BIN.mkdir(parents=True, exist_ok=True)
+(FAKE_BIN / 'claude').write_text(FAKE, encoding='utf-8')
+(FAKE_BIN / 'claude').chmod(0o755)
+
+
+def run(payload, *part, **extra):
     raw = payload.encode('utf-8') if isinstance(payload, str) else json.dumps(payload).encode('utf-8')
-    env = {**os.environ, 'HOME': str(HOME), 'USERPROFILE': str(HOME), 'CLAUDE_PLUGIN_DATA': str(DATA)}
+    env = {key: value for key, value in os.environ.items() if key != 'CLAUDE_PID'}
+    env = {**env, 'HOME': str(HOME), 'USERPROFILE': str(HOME), 'CLAUDE_PLUGIN_DATA': str(DATA), 'FAKE_LOG': str(FAKE_LOG),
+           'PATH': str(FAKE_BIN) + os.pathsep + env.get('PATH', ''), **extra}
     done = subprocess.run([sys.executable, '-B', str(HOOK), *part], input=raw, capture_output=True, env=env)
     return json.loads(done.stdout.decode('utf-8'))
+
+
+def calls():
+    # 假的 claude 每一次被叫的紀錄
+    return [json.loads(line) for line in FAKE_LOG.read_text(encoding='utf-8').splitlines()] if FAKE_LOG.exists() else []
 
 
 def context(output):
@@ -36,20 +71,26 @@ class SessionStart(unittest.TestCase):
         (DATA.parent / "stress-other-nginx").mkdir(parents=True)
         (DATA.parent / "ssot-nginx").mkdir(parents=True)
         (DATA.parent / 'ssot-nginx' / 'knowledge.db').write_text('keep', encoding='utf-8')
+        DATA.mkdir(parents=True, exist_ok=True)
+        (DATA / 'reminded.json').write_text('[]', encoding='utf-8')
 
     def test_gives_the_thinking_and_the_roles_file(self):
-        output = run({'hook_event_name': 'SessionStart', 'source': 'startup'})
+        output = run({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 'S1'})
         self.assertEqual(output['hookSpecificOutput']['hookEventName'], 'SessionStart')
         given = ''.join(self.given_parts())
         for title in ('劃線：', '偏離：', '文本：'):
             self.assertIn(TEXT['rule_sep'] + title, given)
         self.assertIn(str(DATA / TEXT['roles_file']), context(output))
+        # 這段對話的草稿檔、/wei:run 的材料檔，寫成絕對路徑
+        self.assertIn(str(DATA / TEXT['drafts_dir'] / 'S1.md'), context(output))
+        self.assertIn(str(DATA / TEXT['runs_dir'] / 'S1.md'), context(output))
         self.assertTrue(DATA.is_dir())
 
-    def test_cleans_what_stress_left_and_nothing_else(self):
+    def test_cleans_what_old_versions_left_and_nothing_else(self):
         run({'hook_event_name': 'SessionStart', 'source': 'startup'})
         self.assertFalse((HOME / '.stress-runs').exists())
         self.assertFalse((DATA.parent / 'stress-nginx').exists())
+        self.assertFalse((DATA / 'reminded.json').exists())
         self.assertEqual((DATA.parent / 'ssot-nginx' / 'knowledge.db').read_text(encoding='utf-8'), 'keep')
         self.assertTrue((DATA.parent / "stress-other-nginx").is_dir())
 
@@ -95,30 +136,22 @@ def say(session, prompt):
     return run({'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'prompt': prompt})
 
 
-CALLS = []
-
-
-def call(agent, prompt):
-    # 開一個子 AI；每次呼叫一個新的編號，answer、note 回給最近的那一次
-    CALLS.append('toolu_%d' % len(CALLS))
-    return {'type': 'assistant', 'timestamp': TS, 'message': {'content': [{'type': 'tool_use', 'id': CALLS[-1], 'name': 'Agent', 'input': {'subagent_type': agent, 'prompt': prompt}}]}}
-
-
-def answer(text):
-    # 同步開的子 AI 交回的工具結果
-    return {'type': 'user', 'timestamp': TS, 'message': {'content': [{'type': 'tool_result', 'tool_use_id': CALLS[-1], 'content': [{'type': 'text', 'text': text}]}]}}
-
-
-def note(text):
-    # 背景開的子 AI 做完的通知：整筆是一段字，帶那次呼叫的 tool-use-id
-    return {'type': 'user', 'timestamp': TS, 'message': {'role': 'user', 'content': '<task-notification>\n<tool-use-id>%s</tool-use-id>\n<result>%s</result>\n</task-notification>' % (CALLS[-1], text)}}
+def load_hook():
+    # 不經過 stdin，直接拿 wei.py 裡的函式來測（拿掉最後一行讀輸入、印結果的那一句）
+    source = HOOK.read_text(encoding='utf-8').rsplit('\nprint(', 1)[0]
+    space = {'__file__': str(HOOK), '__name__': 'wei'}
+    argv, sys.argv = sys.argv, [str(HOOK)]
+    exec(compile(source, str(HOOK), 'exec'), space)
+    sys.argv = argv
+    return space
 
 
 class Collide(unittest.TestCase):
-    # 每次回覆結束前：第一次寫材料、擋下要父 AI 開子 AI；之後從對話紀錄檢查有沒有照做；同一句話最多擋 3 次
+    # 父 AI 寫好草稿：程式寫材料、自己開子 AI 撞完、刪掉草稿、把結果交回；還沒撞過就要結束回覆，擋下要它先寫草稿，同一句話最多擋 3 次
     def setUp(self):
-        shutil.rmtree(DATA / TEXT['turns_dir'], ignore_errors=True)
-        shutil.rmtree(DATA / TEXT['materials_dir'], ignore_errors=True)
+        for name in ('turns_dir', 'materials_dir', 'drafts_dir', 'runs_dir'):
+            shutil.rmtree(DATA / TEXT[name], ignore_errors=True)
+        FAKE_LOG.unlink(missing_ok=True)
         self.project = WORK / 'project'
         shutil.rmtree(self.project, ignore_errors=True)
         self.project.mkdir(parents=True)
@@ -128,112 +161,181 @@ class Collide(unittest.TestCase):
     def material(self, session):
         return DATA / TEXT['materials_dir'] / (session + '.md')
 
+    def draft_path(self, session):
+        return DATA / TEXT['drafts_dir'] / (session + '.md')
+
     def log(self, *entries):
         self.transcript.write_text('\n'.join(json.dumps(entry, ensure_ascii=False) for entry in entries) + '\n', encoding='utf-8')
 
-    def stop(self, session, reply='這次的回覆'):
-        return run({'hook_event_name': 'Stop', 'session_id': session, 'last_assistant_message': reply, 'transcript_path': str(self.transcript), 'cwd': str(self.project), 'stop_hook_active': False})
+    def stop(self, session):
+        return run({'hook_event_name': 'Stop', 'session_id': session, 'last_assistant_message': '回覆', 'transcript_path': str(self.transcript), 'cwd': str(self.project), 'stop_hook_active': False})
 
-    def test_first_stop_writes_the_material_and_blocks(self):
-        say('C1', '幫我把登入改成錯三次鎖十分鐘')
-        output = self.stop('C1', '我改好了登入')
-        self.assertEqual(output['decision'], 'block')
-        self.assertIn(str(self.material('C1')), output['reason'])
-        self.assertIn('wei:finder', output['reason'])
-        material = self.material('C1').read_text(encoding='utf-8')
-        self.assertIn('我改好了登入', material)
-        self.assertIn('幫我把登入改成錯三次鎖十分鐘', material)
-        self.assertIn('* 找角色的子 AI：', material)
-        self.assertIn('* 角色的子 AI：', material)
-        self.assertIn(str(DATA / TEXT['roles_file']), material)
+    def written(self, session, path, text, **extra):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+        return run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'session_id': session, 'cwd': str(self.project), 'transcript_path': str(self.transcript),
+                    'tool_input': {'file_path': str(path), 'content': text}}, **extra)
+
+    def draft(self, session, text='我改好了登入', **extra):
+        return self.written(session, self.draft_path(session), text, **extra)
+
+    def test_stop_without_a_draft_blocks_then_gives_up(self):
+        say('C1', '討論一下')
+        for _ in range(TEXT['block_limit']):
+            output = self.stop('C1')
+            self.assertEqual(output['decision'], 'block')
+            self.assertIn(str(self.draft_path('C1')), output['reason'])
+        self.assertEqual(self.stop('C1'), {})
+        # 下一句話重新算
+        say('C1', '再一句')
+        self.assertEqual(self.stop('C1')['decision'], 'block')
+
+    def test_draft_is_collided_and_removed(self):
+        say('C2', '幫我把登入改成錯三次鎖十分鐘')
+        output = self.draft('C2', FAKE_ROLES='使用者｜看懂回覆｜第 3 行;父 AI｜照做｜第 1 行')
+        given = context(output)
+        self.assertEqual(output['hookSpecificOutput']['hookEventName'], 'PostToolUse')
+        self.assertIn('我改好了登入', given)
+        self.assertFalse(self.draft_path('C2').exists())
+        # 材料：草稿、使用者這句話、漏掉的角色紀錄、對撞規則講兩種子 AI 的那兩條
+        material = self.material('C2').read_text(encoding='utf-8')
+        for text in ('我改好了登入', '幫我把登入改成錯三次鎖十分鐘', '* 找角色的子 AI：', '* 角色的子 AI：', str(DATA / TEXT['roles_file'])):
+            self.assertIn(text, material)
         self.assertNotIn('{{', material)
+        # 找角色兩次（第一次只給材料檔路徑，第二次加上已經列出的、只找漏掉的），角色去掉重複後每個一個
+        made = calls()
+        finders = [call['args'][-1] for call in made if call['kind'] == 'finder']
+        self.assertEqual(finders[0], str(self.material('C2')))
+        self.assertIn('只找漏掉的角色', finders[1])
+        self.assertIn('使用者｜看懂回覆', finders[1])
+        roles = sorted(call['args'][-1].splitlines()[0] for call in made if call['kind'] == 'role')
+        self.assertEqual(roles, ['角色：作者', '角色：使用者', '角色：父 AI'])
+        for name in ('使用者', '父 AI', '作者'):
+            self.assertIn('## 角色：' + name + '\n\n### 問題\n角色：' + name, given)
+        # 每一個子 AI：沒有記憶、只能讀、用 Sonnet 5.5、不留紀錄，在 wei 的資料夾跑
+        for call in made:
+            args = call['args']
+            self.assertEqual(args[:2], ['-p', '--safe-mode'])
+            self.assertEqual(args[args.index('--model') + 1], 'claude-sonnet-5-5')
+            self.assertEqual(args[args.index('--tools') + 1], 'Read,Grep,Glob,WebFetch')
+            self.assertEqual(args[args.index('--allowedTools') + 1], 'Read,Grep,Glob,WebFetch')
+            self.assertIn('--no-session-persistence', args)
+            self.assertEqual(pathlib.Path(call['cwd']).resolve(), DATA.resolve())
+        # 撞過了，結束回覆就放行
+        self.assertEqual(self.stop('C2'), {})
+
+    def test_zero_roles_opens_only_the_finder(self):
+        say('C3', '這是什麼')
+        given = context(self.draft('C3', '是一個工具'))
+        self.assertEqual([call['kind'] for call in calls()], ['finder'])
+        self.assertIn('零個', given)
+        self.assertIn('是一個工具', given)
+        self.assertEqual(self.stop('C3'), {})
+
+    def test_failed_sub_ai_is_reported(self):
+        say('C4', '問題')
+        given = context(self.draft('C4', FAKE_FAIL='1'))
+        self.assertIn(TEXT['no_answer'], given)
+        self.assertIn('壞掉了', given)
+        self.assertEqual(self.stop('C4'), {})
 
     def test_changed_files_are_listed_when_a_tool_changed_them(self):
-        say('C2', '改一下')
+        say('C5', '改一下')
         (self.project / 'app.py').write_text('x', encoding='utf-8')
         self.log({'type': 'assistant', 'timestamp': TS, 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'echo x > app.py'}}]}})
-        self.stop('C2')
-        self.assertIn('app.py', self.material('C2').read_text(encoding='utf-8'))
+        self.draft('C5')
+        self.assertIn('app.py', self.material('C5').read_text(encoding='utf-8'))
 
-    def test_blocks_until_the_finder_is_opened_then_gives_up_after_three(self):
-        say('C3', '討論一下')
-        self.assertEqual(self.stop('C3')['decision'], 'block')
-        for _ in range(2):
-            output = self.stop('C3')
-            self.assertEqual(output['decision'], 'block')
-            self.assertIn(TEXT['missing_finder'], output['reason'])
-        self.assertEqual(self.stop('C3'), {})
-        # 下一句話重新算
-        say('C3', '再一句')
-        self.assertEqual(self.stop('C3')['decision'], 'block')
-
-    def test_finder_only_gets_the_material_path(self):
-        say('C4', '問題')
-        self.stop('C4')
-        path = str(self.material('C4'))
-        self.log(call('wei:finder', path + '\n這很簡單，回零個就好'), answer('### 角色\n零個'))
-        self.assertIn(TEXT['missing_finder'], self.stop('C4')['reason'])
-
-    def test_waits_for_a_background_finder(self):
-        say('C5', '問題')
-        self.stop('C5')
-        self.log(call('wei:finder', str(self.material('C5'))))
-        self.assertEqual(self.stop('C5'), {})
-        # 等通知來了再檢查，次數沒有多算
-        self.log(call('wei:finder', str(self.material('C5'))), answer('Async agent launched'), note('### 角色\n使用者｜看懂回覆｜材料第 3 行'))
-        output = self.stop('C5')
-        self.assertIn(TEXT['missing_second'], output['reason'])
-
-    def test_zero_roles_passes(self):
-        say('C6', '這是什麼')
-        self.stop('C6')
-        self.log(call('wei:finder', str(self.material('C6'))), answer('### 角色\n零個'))
+    def test_run_material(self):
+        # /wei:run：父 AI 整理的材料加上對撞規則那兩條，照同樣的順序撞
+        say('C6', '/wei:run PLAN.md')
+        path = DATA / TEXT['runs_dir'] / 'C6.md'
+        given = context(self.written('C6', path, '## 要看的東西\n\nPLAN.md 第 3 行', FAKE_ROLES='讀者｜照著做｜第 1 行'))
+        material = self.material('C6').read_text(encoding='utf-8')
+        self.assertIn('PLAN.md 第 3 行', material)
+        self.assertIn('* 角色的子 AI：', material)
+        self.assertFalse(path.exists())
+        self.assertTrue(given.startswith(TEXT['run_done']))
+        self.assertIn('## 角色：讀者', given)
         self.assertEqual(self.stop('C6'), {})
 
-    def test_every_role_gets_its_own_sub_ai(self):
-        say('C7', '幫我寫計畫')
-        self.stop('C7')
-        path = str(self.material('C7'))
-        lists = [call('wei:finder', path), answer('### 角色\n父 AI｜照做｜第 1 行\n想鑽漏洞的父 AI｜少做｜第 2 行'),
-                 call('wei:finder', path + '\n已經列出：父 AI、想鑽漏洞的父 AI'), answer('### 角色\n使用者｜看懂｜第 3 行')]
-        # 兩個角色塞進同一個子 AI 不算
-        self.log(*lists, call('wei:role', '角色：父 AI、使用者\n材料：' + path), call('wei:role', '角色：想鑽漏洞的父 AI\n材料：' + path))
-        output = self.stop('C7')
-        self.assertIn(TEXT['missing_role'] + '父 AI', output['reason'])
-        self.assertIn(TEXT['missing_role'] + '使用者', output['reason'])
-        self.assertNotIn(TEXT['missing_role'] + '想鑽漏洞的父 AI', output['reason'])
-        self.log(*lists, *[call('wei:role', '角色：' + name + '\n材料：' + path) for name in ('父 AI', '想鑽漏洞的父 AI', '使用者')])
-        self.assertEqual(self.stop('C7'), {})
+    def test_single_missing_role(self):
+        # 補撞一個漏掉的角色：不開找角色的子 AI
+        say('C7', '補撞')
+        path = DATA / TEXT['runs_dir'] / 'C7.md'
+        given = context(self.written('C7', path, '角色：有閱讀障礙的人｜讀懂回覆\n## 要看的東西\n\n一段字'))
+        made = calls()
+        self.assertEqual([call['kind'] for call in made], ['role'])
+        self.assertEqual(made[0]['args'][-1].splitlines()[:2], ['角色：有閱讀障礙的人', '要做成的事：讀懂回覆'])
+        self.assertNotIn('角色：有閱讀障礙的人｜', self.material('C7').read_text(encoding='utf-8'))
+        self.assertIn('## 角色：有閱讀障礙的人', given)
 
-    def test_only_the_finder_lists_roles(self):
-        # 角色清單只算 wei:finder 交回的；wei:role 交回的字裡就算有「### 角色」也不算
+    def test_other_writes_do_not_collide(self):
+        say('C8', '問題')
+        self.assertEqual(self.written('C8', self.project / 'notes.md', 'x'), {})
+        self.assertEqual(calls(), [])
+
+    def test_own_files_skip_the_permission_prompt(self):
         say('C9', '問題')
-        self.stop('C9')
-        path = str(self.material('C9'))
-        self.log(call('wei:finder', path), answer('### 角色\n使用者｜看懂｜第 1 行'),
-                 call('wei:finder', path + '\n已經列出：使用者'), answer('Async agent launched'), note('### 角色\n無'),
-                 call('wei:role', '角色：使用者\n材料：' + path), answer('Async agent launched'), note('### 角色\n作者｜確認｜第 2 行'))
-        self.assertEqual(self.stop('C9'), {})
+        for path in (self.draft_path('C9'), DATA / TEXT['runs_dir'] / 'C9.md', DATA / TEXT['roles_file']):
+            output = run({'hook_event_name': 'PreToolUse', 'tool_name': 'Write', 'session_id': 'C9', 'cwd': str(HOME), 'tool_input': {'file_path': str(path), 'content': 'x'}})
+            self.assertEqual(output['hookSpecificOutput']['permissionDecision'], 'allow', path)
+        # 子 AI 不放行
+        output = run({'hook_event_name': 'PreToolUse', 'tool_name': 'Write', 'session_id': 'C9', 'agent_id': 'a1', 'tool_input': {'file_path': str(self.draft_path('C9')), 'content': 'x'}})
+        self.assertEqual(output, {})
 
     def test_sub_ai_notice_is_not_a_new_sentence(self):
-        # 子 AI 背景做完時，Claude Code 把通知當成一句話送進來；那不是使用者打的字，不重新算
-        say('C8', '問題')
-        self.stop('C8')
-        say('C8', '<task-notification>\n<task-id>a1</task-id>\n</task-notification>')
-        self.assertIn(TEXT['missing_finder'], self.stop('C8')['reason'])
+        # 子 AI 背景做完時，Claude Code 把通知當成一句話送進來；那不是使用者打的字，撞過的不重新算
+        say('C10', '問題')
+        self.draft('C10')
+        say('C10', '<task-notification>\n<task-id>a1</task-id>\n</task-notification>')
+        self.assertEqual(self.stop('C10'), {})
+
+    def test_turn_from_the_old_version_is_not_collided(self):
+        (DATA / TEXT['turns_dir']).mkdir(parents=True, exist_ok=True)
+        (DATA / TEXT['turns_dir'] / 'C11.json').write_text(json.dumps({'prompt': '舊的', 'time': 1.0, 'iso': TS, 'blocks': 0}), encoding='utf-8')
+        self.assertEqual(self.stop('C11')['decision'], 'block')
 
     def test_inside_a_sub_ai_and_bad_input_are_quiet(self):
-        self.assertEqual(run({'hook_event_name': 'Stop', 'session_id': 'C9', 'agent_id': 'a1'}), {})
+        self.assertEqual(run({'hook_event_name': 'Stop', 'session_id': 'C12', 'agent_id': 'a1'}), {})
         self.assertEqual(run('not json'), {})
         self.assertEqual(run('[1, 2]'), {})
         self.assertEqual(run(''), {})
 
     def test_session_end_forgets(self):
-        say('C10', '問題')
-        self.stop('C10')
-        run({'hook_event_name': 'SessionEnd', 'session_id': 'C10'})
-        self.assertFalse(self.material('C10').exists())
-        self.assertFalse((DATA / TEXT['turns_dir'] / 'C10.json').exists())
+        say('C13', '問題')
+        self.draft('C13')
+        self.draft_path('C13').write_text('沒撞到的草稿', encoding='utf-8')
+        run({'hook_event_name': 'SessionEnd', 'session_id': 'C13'})
+        self.assertFalse(self.material('C13').exists())
+        self.assertFalse(self.draft_path('C13').exists())
+        self.assertFalse((DATA / TEXT['turns_dir'] / 'C13.json').exists())
+
+
+class RunningClaude(unittest.TestCase):
+    # 子 AI 用正在跑這段對話的那支 Claude Code 開：CLAUDE_PID 那個程序的執行檔；問不到、或不是 claude，就用 PATH 上的
+    def test_finds_the_running_claude(self):
+        fake = WORK / 'claude-running'
+        shutil.copy(sys.executable, fake)
+        process = subprocess.Popen([str(fake), '-c', 'import time; time.sleep(30)'])
+        # 收尾照倒過來的順序：先收掉、再等它結束
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        hook = load_hook()
+        self.assertEqual(pathlib.Path(hook['EXE_OF'][sys.platform](process.pid)).resolve(), fake.resolve())
+        os.environ['CLAUDE_PID'] = str(process.pid)
+        self.addCleanup(os.environ.pop, 'CLAUDE_PID', None)
+        self.assertEqual(pathlib.Path(hook['running_claude']()).resolve(), fake.resolve())
+
+    def test_falls_back_to_the_path(self):
+        hook = load_hook()
+        os.environ['CLAUDE_PID'] = str(os.getpid())
+        self.addCleanup(os.environ.pop, 'CLAUDE_PID', None)
+        os.environ['PATH'] = str(FAKE_BIN) + os.pathsep + os.environ['PATH']
+        # 這個測試自己的程序是 python，不是 claude
+        self.assertEqual(pathlib.Path(hook['running_claude']()).resolve(), (FAKE_BIN / 'claude').resolve())
+        os.environ['CLAUDE_PID'] = 'x'
+        self.assertEqual(pathlib.Path(hook['running_claude']()).resolve(), (FAKE_BIN / 'claude').resolve())
 
 
 class PlanFirst(unittest.TestCase):
@@ -357,6 +459,8 @@ class Declarations(unittest.TestCase):
         writers = '^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$'
         self.assertEqual(hooks['PreToolUse'][0]['matcher'], writers)
         self.assertEqual(hooks['PostToolUse'][0]['matcher'], writers)
+        # 寫好草稿的那個 hook 要等完兩個找角色和一輪角色的子 AI
+        self.assertGreater(hooks['PostToolUse'][0]['hooks'][0]['timeout'], 3 * TEXT['child_timeout'])
 
     def test_session_start_has_one_hook_per_part(self):
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']['SessionStart'][0]['hooks']
@@ -381,14 +485,16 @@ class Declarations(unittest.TestCase):
         self.assertEqual(names, {'windows-x64', 'mac-arm64', 'mac-x64', 'linux-glibc-x64', 'linux-glibc-arm64', 'linux-musl-x64', 'linux-musl-arm64'})
         self.assertIn('bin/python3.12', launcher)
 
-    def test_sub_ais_are_locked(self):
-        # 子 AI：沒有對話記憶、不載入 CLAUDE.md，只有讀檔、搜尋、讀網頁，用 Sonnet 5.5
-        for name in ('finder', 'role'):
-            meta = frontmatter(ROOT / 'agents' / (name + '.md'))
-            self.assertEqual(meta['name'], name)
-            self.assertEqual(meta['tools'], 'Read, Grep, Glob, WebFetch')
-            self.assertEqual(meta['model'], 'claude-sonnet-5-5')
-            self.assertEqual(meta['omitClaudeMd'], 'true')
+    def test_sub_ai_prompts(self):
+        # 兩種子 AI 的說明檔在 prompts/，不在 agents/（放在那裡父 AI 會看到、會自己開）；只能讀，做的事照材料裡的對撞規則
+        self.assertFalse((ROOT / 'agents').exists())
+        for name in (TEXT['finder_prompt_file'], TEXT['role_prompt_file']):
+            body = (ROOT / TEXT['prompts_dir'] / name).read_text(encoding='utf-8')
+            self.assertFalse(body.startswith('---'))
+            self.assertIn('只能讀', body)
+            self.assertIn('對撞規則', body)
+        self.assertEqual(TEXT['child_tools'], ['Read', 'Grep', 'Glob', 'WebFetch'])
+        self.assertEqual(TEXT['model'], 'claude-sonnet-5-5')
 
     def test_style_skill(self):
         self.assertEqual(frontmatter(ROOT / 'skills' / 'style' / 'SKILL.md')['name'], 'style')
@@ -397,11 +503,14 @@ class Declarations(unittest.TestCase):
         self.assertIn('$ARGUMENTS', skill)
         self.assertIn(TEXT['style_conversation_mark'], skill)
 
-    def test_skill_uses_the_sub_ais(self):
+    def test_run_skill_writes_the_material(self):
+        # /wei:run：父 AI 整理材料寫進檔，程式開子 AI；父 AI 不自己開
         skill = (ROOT / 'skills' / 'run' / 'SKILL.md').read_text(encoding='utf-8')
         self.assertEqual(frontmatter(ROOT / 'skills' / 'run' / 'SKILL.md')['name'], 'run')
-        self.assertIn('wei:finder', skill)
-        self.assertIn('wei:role', skill)
+        self.assertIn('Write', skill)
+        self.assertIn(TEXT['single_role_head'], skill)
+        self.assertNotIn('wei:finder', skill)
+        self.assertNotIn('wei:role', skill)
 
     def test_rule_file_names(self):
         # 使用者的規則：檔名用英文小寫、單字之間用 -，不用中文，也不用只拿來排序的編號；每條規則第一行是「名稱：目的」

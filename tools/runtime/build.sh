@@ -29,6 +29,7 @@ events = [{'hook_event_name': 'SessionStart', 'session_id': 'm', 'source': 'star
           {'hook_event_name': 'PreToolUse', 'session_id': 'm', 'tool_name': 'Write', 'tool_input': {'file_path': os.environ['CLAUDE_PLUGIN_DATA'] + '/style/a/x.md'}},
           {'hook_event_name': 'PostToolUse', 'session_id': 'm', 'tool_name': 'Write', 'tool_input': {'file_path': os.environ['CLAUDE_PLUGIN_DATA'] + '/style/a/x.md'}},
           {'hook_event_name': 'PostToolUse', 'session_id': 'm', 'tool_name': 'Write', 'tool_input': {'file_path': 'docs/PLAN.md'}},
+          {'hook_event_name': 'PostToolUse', 'session_id': 'm', 'tool_name': 'Write', 'cwd': os.environ['CLAUDE_PLUGIN_DATA'], 'tool_input': {'file_path': os.environ['CLAUDE_PLUGIN_DATA'] + '/drafts/m.md'}},
           {'hook_event_name': 'PreToolUse', 'session_id': 'm', 'tool_name': 'Write', 'cwd': os.environ['CLAUDE_PLUGIN_DATA'], 'tool_input': {'file_path': os.environ['CLAUDE_PLUGIN_DATA'] + '/a.py'}},
           {'hook_event_name': 'Stop', 'session_id': 'm', 'cwd': os.environ['CLAUDE_PLUGIN_DATA'], 'transcript_path': '', 'last_assistant_message': 'x'},
           {'hook_event_name': 'Stop', 'session_id': 'm', 'cwd': os.environ['CLAUDE_PLUGIN_DATA'], 'transcript_path': '', 'last_assistant_message': 'x'},
@@ -47,7 +48,7 @@ EOF
 echo "wei 用到 $(wc -l < "$work/modules.txt") 個標準函式庫檔"
 
 # 照平台挑檔放進外掛
-rm -rf "$plugin/runtime/windows-x64" "$plugin"/runtime/mac-* "$plugin"/runtime/linux-* "$plugin/runtime/python.exe" "$plugin/runtime/Lib"
+rm -rf "$plugin/runtime/windows-x64" "$plugin"/runtime/mac-* "$plugin"/runtime/linux-* "$plugin/runtime/python.exe" "$plugin/runtime/Lib" "$plugin/runtime/DLLs"
 while read -r name file sha; do
   src="$work/$name"
   case "$name" in
@@ -55,7 +56,10 @@ while read -r name file sha; do
       dest="$plugin/runtime"
       lib="Lib"
       mkdir -p "$dest"
-      cp "$src/python.exe" "$src/python312.dll" "$src/vcruntime140.dll" "$src/vcruntime140_1.dll" "$src/LICENSE.txt" "$dest/" ;;
+      cp "$src/python.exe" "$src/python312.dll" "$src/vcruntime140.dll" "$src/vcruntime140_1.dll" "$src/LICENSE.txt" "$dest/"
+      # ctypes 在 Windows 不是內建的：找 Claude Code 執行檔要用 _ctypes.pyd 和它依賴的 libffi-8.dll
+      mkdir -p "$dest/DLLs"
+      cp "$src/DLLs/_ctypes.pyd" "$src/DLLs/libffi-8.dll" "$dest/DLLs/" ;;
     *)
       dest="$plugin/runtime/$name"
       lib="lib/python3.12"
