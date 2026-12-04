@@ -1,0 +1,24 @@
+{
+  "name": "nginx",
+  "description": "nginx 的外掛市集：一個功能一個外掛，只裝要的。目前有 ssot（記住你在對話裡定下的事）、wei（照作者的思維做事）和 disegno（做畫面時照同一套範本做，做出來不像 AI 做的）。",
+  "owner": {
+    "name": "RuanLuojie"
+  },
+  "plugins": [
+    {
+      "name": "ssot",
+      "source": "./plugins/ssot",
+      "description": "ssot：記住你在對話裡定下的事，之後你講到相關的事，自動交給 Claude，不用重講。會花額度（對話壓縮前、結束時，背景 AI 記一次；模型在外掛選項 model 選，沒選用 sonnet）。"
+    },
+    {
+      "name": "wei",
+      "source": "./plugins/wei",
+      "description": "wei：讓 Claude 照作者的思維做事；每次回覆你之前，讓沒看過對話的子 AI 站在不同的人的位置挑問題（對撞）。會花額度（每一句話至少開一個子 AI，用 Sonnet 5.5）。"
+    },
+    {
+      "name": "disegno",
+      "source": "./plugins/disegno",
+      "description": "disegno：做畫面、修畫面時照同一套範本做，做出來不像 AI 做的。不花額度。"
+    }
+  ]
+}
