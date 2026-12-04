@@ -155,7 +155,11 @@ def exe_linux(pid):
 
 
 def exe_mac(pid):
-    return subprocess.run(['ps', '-o', 'comm=', '-p', str(pid)], capture_output=True, stdin=subprocess.DEVNULL, text=True).stdout.strip()
+    # macOS：用系統的 libproc 問這個程序的執行檔完整路徑（ps 的 comm 不一定是完整路徑，CI 實測開不起來）
+    libproc = ctypes.CDLL('/usr/lib/libproc.dylib')
+    path = ctypes.create_string_buffer(4096)
+    libproc.proc_pidpath(ctypes.c_int(pid), path, ctypes.c_uint32(4096))
+    return path.value.decode('utf-8', 'replace')
 
 
 # 判斷：哪一種系統 → 怎麼問一個程序的執行檔
@@ -181,7 +185,7 @@ def ask(binary, prompt_name, prompt):
     tools = ','.join(TEXT['child_tools'])
     args = [binary, '-p', '--safe-mode', '--model', TEXT['model'], '--tools', tools, '--allowedTools', tools,
             '--no-session-persistence', '--system-prompt', read_text(PROMPTS / prompt_name), prompt]
-    done = subprocess.CompletedProcess(args, 1, '', TEXT['child_failed'])
+    done = subprocess.CompletedProcess(args, 1, '', TEXT['child_failed'].replace('{{binary}}', binary))
     with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
         DATA.mkdir(parents=True, exist_ok=True)
         done = subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, cwd=str(DATA), text=True, encoding='utf-8', errors='replace',

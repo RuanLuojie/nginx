@@ -72,7 +72,8 @@ def finds_running_claude():
         process.kill()
         process.wait()
         fake.unlink()
-    return problems + ([] if 'claude-check' in context else [f'{platform}｜找 Claude Code｜子 AI 不是用 CLAUDE_PID 那支開的：{context[-300:]}'])
+    # 真的用它開了：Python 不認得 -p，會印出 usage；只寫了它的名字、卻沒開起來的不算
+    return problems + ([] if 'claude-check' in context and 'usage' in context.lower() else [f'{platform}｜找 Claude Code｜子 AI 不是用 CLAUDE_PID 那支開的：{context[-300:]}'])
 
 
 failures = [f'{platform}｜{event}｜檢查沒有這種事件的輸入' for event in hooks if event not in SAMPLES]

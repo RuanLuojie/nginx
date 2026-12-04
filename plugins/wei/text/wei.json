@@ -48,7 +48,7 @@
   ],
   "child_timeout": 600,
   "error_limit": 500,
-  "child_failed": "開不起來，或超過 600 秒沒有交回",
+  "child_failed": "開不起來，或超過 600 秒沒有交回（用的執行檔：{{binary}}）",
   "no_answer": "這個子 AI 沒有交回：",
   "second_prompt": "{{material}}\n\n已經列出的角色：\n{{listed}}\n\n只找漏掉的角色。",
   "role_prompt": "角色：{{name}}\n要做成的事：{{goal}}\n材料：{{material}}",
