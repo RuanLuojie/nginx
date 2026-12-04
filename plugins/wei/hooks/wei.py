@@ -408,7 +408,12 @@ def typed_sentence(event):
     # 使用者自己打了一句話：記下是不是 `/wei:style`；記下這句話和時間，這一句話擋過的次數歸零
     record_style_turn(event)
     session = str(event.get('session_id', ''))
-    save_turn(session, {'prompt': own_words(event.get('prompt', '')), 'time': time.time(), 'iso': now_iso(), 'blocks': 0})
+    turn = {'prompt': own_words(event.get('prompt', '')), 'time': time.time(), 'iso': now_iso(), 'blocks': 0}
+    save_turn(session, turn)
+    # 記下的時間改用這個檔剛寫好的修改時間：之後拿來比的是別的檔的修改時間，作業系統記檔案時間的時鐘比 time.time() 粗，
+    # 用 time.time() 比，剛改的檔可能被當成比這句話舊。寫不進去（修改時間是 0）就照原本的時間
+    written = mtime(TURNS / (session + '.json'))
+    save_turn(session, dict(turn, time={0.0: turn['time']}.get(written, written)))
     return {}
 
 

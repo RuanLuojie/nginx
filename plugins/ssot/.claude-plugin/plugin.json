@@ -1,7 +1,7 @@
 {
   "name": "ssot",
   "displayName": "Single Source of Truth (SSOT)",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "ssot：記住你在對話裡定下的事，之後你講到相關的事，自動交給 Claude，不用重講。會花額度（對話壓縮前、結束時，背景 AI 記一次；模型在外掛選項 model 選，沒選用 sonnet）。",
   "author": {
     "name": "RuanLuojie",

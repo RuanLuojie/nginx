@@ -1018,7 +1018,7 @@ class Released(unittest.TestCase):
         db.REPLACED = []
 
     def test_every_release_is_kept(self):
-        self.assertEqual([path.name for path in self.FIXTURES], ['knowledge-0.1.0.db', 'knowledge-0.1.1.db', 'knowledge-0.2.0.db', 'knowledge-0.3.0.db', 'knowledge-0.4.0.db', 'knowledge-0.5.0.db'])
+        self.assertEqual([path.name for path in self.FIXTURES], ['knowledge-0.1.0.db', 'knowledge-0.1.1.db', 'knowledge-0.2.0.db', 'knowledge-0.3.0.db', 'knowledge-0.4.0.db', 'knowledge-0.5.0.db', 'knowledge-0.6.0.db'])
         for fixture in self.FIXTURES:
             with self.subTest(fixture.name):
                 self.keep_paths()
