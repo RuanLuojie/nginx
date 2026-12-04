@@ -1,0 +1,29 @@
+#!/bin/sh
+# wei 自帶的 Python（macOS、Linux）：看這台是哪種系統、哪種 CPU，啟動外掛裡對應的那一份，參數原樣帶過去。
+# Windows 不經過這支：Claude Code 直接啟動同一個資料夾的 python.exe。
+# 平台名照 tools/runtime/runtime.json；啟動的是 bin/python3.12，不是 python3（那是連結，在 Windows 上解開會壞）。
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+system=$(uname -s)
+machine=$(uname -m)
+case "$machine" in
+  x86_64|amd64) cpu=x64 ;;
+  aarch64|arm64) cpu=arm64 ;;
+  *) cpu=$machine ;;
+esac
+case "$system" in
+  Darwin) platform=mac-$cpu ;;
+  Linux)
+    libc=glibc
+    ls /lib/ld-musl-* >/dev/null 2>&1 && libc=musl
+    platform=linux-$libc-$cpu ;;
+  *) platform=$system-$cpu ;;
+esac
+python="$here/$platform/bin/python3.12"
+[ -x "$python" ] && exec "$python" "$@"
+# 外掛裡沒有這台能用的 Python：開對話時告訴 AI wei 沒有啟動、這台是什麼系統，讓它轉告使用者；其他事件什麼都不印
+event=$(cat)
+case "$event" in
+  *'"hook_event_name"'*'"SessionStart"'*) ;;
+  *) exit 0 ;;
+esac
+printf '{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "wei 沒有啟動：wei 外掛自己帶的 Python 裡，沒有這台電腦能用的那一份（uname -s 是 %s，uname -m 是 %s），所以這次對話沒有 wei 的規則。請告訴使用者：wei 目前不支援這台電腦；不用自己裝 Python，可以把 uname -s、uname -m 這兩個值貼到 https://github.com/RuanLuojie/nginx/issues 回報。"}}\n' "$system" "$machine"

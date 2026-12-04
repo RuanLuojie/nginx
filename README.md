@@ -15,7 +15,38 @@
 ## 需要什麼
 
 * 已經裝好 Claude Code，而且已經登入。用電腦版 Claude（桌面應用程式）也可以；但下面的安裝指令要在終端機輸入，所以終端機（Windows 用 PowerShell 或命令提示字元）要能執行 `claude`（輸入 `claude --version` 看得到版本）。用終端機裝好的外掛，電腦版 Claude 一樣會載入。
-* `ssot`、`wei`、`disegno` 都需要：電腦上有 Python 3，而且 `python`（Windows）或 `python3`（macOS、Linux）在系統的 `PATH` 裡找得到。Windows 安裝 Python 時請勾「Add python.exe to PATH」。電腦版 Claude 不讀 PowerShell 的設定檔，`PATH` 要設在 Windows 的使用者或系統環境變數裡，改完要把電腦版 Claude 完全關掉再開。
+* 每個外掛要的東西不一樣：
+
+  | 外掛 | 要先裝 Python 嗎 | 可以用的電腦 |
+  |---|---|---|
+  | `wei` | 不用，外掛自己帶了 Python | 下面「wei 可以用的電腦」那張表 |
+  | `ssot`、`disegno` | 要，見下面「ssot、disegno 要的 Python」 | 裝得了 Python 3 的 Windows、macOS、Linux |
+
+### wei 可以用的電腦
+
+先照你的系統看一下你的電腦是哪一種，再對下面的表：
+
+* Windows：開「設定」→「系統」→「關於」，看「系統類型」。寫「x64 型處理器」就是 x64；寫「ARM 型處理器」就是 ARM。
+* Mac：點左上角的蘋果 → 「關於這台 Mac」，看「晶片」。寫 Apple M1、M2、M3 這類就是 Apple 晶片；寫「處理器」、後面是 Intel 就是 Intel。
+* Linux：在終端機輸入 `uname -m`。印出 `x86_64` 就是 x64；印出 `aarch64` 就是 ARM64。
+
+| 你的電腦 | 能用嗎 | 測過的系統 |
+|---|---|---|
+| Windows，x64 | 能 | Windows Server 2025 |
+| Mac，Apple 晶片 | 能 | macOS 26 |
+| Mac，Intel | 能 | macOS 26 |
+| Ubuntu、Debian 這類 Linux，x64 | 能 | Ubuntu 24.04 |
+| Ubuntu、Debian 這類 Linux，ARM64（例：樹莓派裝 64 位元系統） | 能 | Ubuntu 24.04 |
+| Alpine Linux，x64 或 ARM64 | 能 | Alpine 3.20 |
+| Windows，ARM | 沒測過，不保證 | — |
+| 32 位元的系統（例：樹莓派裝 32 位元系統） | 不能 | — |
+
+* wei 帶的 Python 跟 wei 的其他檔放在一起，在 Claude Code 存外掛的資料夾裡；不會裝進系統，也不會動你電腦上原本的 Python 和 `PATH`。裝好後約佔 160 MB 硬碟，下載量也差不多。
+* 在 Mac、Linux 上，wei 帶的 Python 在你的電腦上跑不起來時，開新對話時 Claude 會跟你說「wei 沒有啟動」，並給你兩個值。你不用自己裝 Python，把這兩個值貼到 <https://github.com/RuanLuojie/nginx/issues> 回報就好。
+
+### ssot、disegno 要的 Python
+
+電腦上要有 Python 3，而且 `python`（Windows）或 `python3`（macOS、Linux）在系統的 `PATH` 裡找得到。Windows 安裝 Python 時請勾「Add python.exe to PATH」。電腦版 Claude 不讀 PowerShell 的設定檔，`PATH` 要設在 Windows 的使用者或系統環境變數裡，改完要把電腦版 Claude 完全關掉再開。
 
 ## 安裝
 
@@ -27,11 +58,18 @@
    claude plugin marketplace add RuanLuojie/nginx
    ```
 
-2. 裝你要的外掛（不用全部都裝）。每一個都一定要在安裝時告訴它 Python 的指令（**每個系統都要，包含 macOS、Linux**；原因和怎麼選見 [`plugins/ssot/README.md`](plugins/ssot/README.md) 的「3. 安裝」）：
+2. 裝你要的外掛（不用全部都裝）。
+
+   `wei` 直接裝：
+
+   ```
+   claude plugin install wei@nginx
+   ```
+
+   `ssot`、`disegno` 一定要在安裝時告訴它 Python 的指令（**每個系統都要，包含 macOS、Linux**；原因和怎麼選見 [`plugins/ssot/README.md`](plugins/ssot/README.md) 的「3. 安裝」）：
 
    ```
    claude plugin install ssot@nginx --config python=python3
-   claude plugin install wei@nginx --config python=python3
    claude plugin install disegno@nginx --config python=python3
    ```
 
@@ -74,7 +112,7 @@ claude plugin update disegno@nginx
 注意：
 
 * `ssot` 沒有一直開著的程式：對話壓縮前、結束時、開新對話時開一個背景工作，做完就自己結束。
-* 移除外掛時，Claude Code 預設會連它的資料資料夾和你設定的選項一起刪掉：`ssot` 的知識資料庫和備份都在資料資料夾裡，刪了就沒了。想留著資料，移除時加 `--keep-data`：`claude plugin uninstall ssot@nginx --keep-data`。`--keep-data` 只留資料資料夾；選項（Python 指令）還是會被清掉，之後重裝要再帶一次 `--config python=…`。只是暫時不用，請用 `disable`，不要 `uninstall`。
+* 移除外掛時，Claude Code 預設會連它的資料資料夾和你設定的選項一起刪掉：`ssot` 的知識資料庫和備份都在資料資料夾裡，刪了就沒了。想留著資料，移除時加 `--keep-data`：`claude plugin uninstall ssot@nginx --keep-data`。`--keep-data` 只留資料資料夾；`ssot`、`disegno` 安裝時設的選項（Python 指令）還是會被清掉，之後重裝要再帶一次 `--config python=…`。只是暫時不用，請用 `disable`，不要 `uninstall`。
 
 ## 授權
 

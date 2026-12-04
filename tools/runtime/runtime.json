@@ -1,0 +1,56 @@
+{
+  "release": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/",
+  "platforms": [
+    {
+      "name": "windows-x64",
+      "file": "cpython-3.12.16+20261201-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "952f83b16f7e8023bac5e1c48dba9e4c1b9a14d63341eb5433c05869093acb97",
+      "runner": "windows-latest",
+      "system": "Windows（x64）"
+    },
+    {
+      "name": "mac-arm64",
+      "file": "cpython-3.12.16+20261201-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "sha256": "36a3944fac60849b70a557f7b3ae6bbe71ffd8776a903b836e9517067de83f65",
+      "runner": "macos-latest",
+      "system": "macOS（Apple 晶片）"
+    },
+    {
+      "name": "mac-x64",
+      "file": "cpython-3.12.16+20261201-x86_64-apple-darwin-install_only_stripped.tar.gz",
+      "sha256": "67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607",
+      "runner": "macos-26-intel",
+      "system": "macOS（Intel）"
+    },
+    {
+      "name": "linux-glibc-x64",
+      "file": "cpython-3.12.16+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617",
+      "runner": "ubuntu-latest",
+      "system": "Ubuntu、Debian 這類 Linux（x64）"
+    },
+    {
+      "name": "linux-glibc-arm64",
+      "file": "cpython-3.12.16+20261201-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "75e8448caee1ad84d8ed3b923e7f48046da746b5f944acc9ff0834b5d27d4f67",
+      "runner": "ubuntu-24.04-arm",
+      "system": "Ubuntu、Debian 這類 Linux（ARM64，例：樹莓派 64 位元系統）"
+    },
+    {
+      "name": "linux-musl-x64",
+      "file": "cpython-3.12.16+20261201-x86_64-unknown-linux-musl-install_only_stripped.tar.gz",
+      "sha256": "ad900e9a764790468b375d17864924907ff7d35cfeea9d43369f41cacfeddb2d",
+      "runner": "ubuntu-latest",
+      "container": "alpine:3.20",
+      "system": "Alpine Linux（x64）"
+    },
+    {
+      "name": "linux-musl-arm64",
+      "file": "cpython-3.12.16+20261201-aarch64-unknown-linux-musl-install_only_stripped.tar.gz",
+      "sha256": "c796c6effc4a8dee6bd724b4558fda79515d555799a819a6f586a862c2bc2273",
+      "runner": "ubuntu-24.04-arm",
+      "container": "alpine:3.20",
+      "system": "Alpine Linux（ARM64）"
+    }
+  ]
+}

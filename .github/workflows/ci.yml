@@ -1,11 +1,12 @@
 # 推上 dev：先測試（外掛的單元測試、宣告檔格式），沒過就停在這裡，release 不動。
-# 測過了，看每個外掛跟現在的 release 比：
+# 測過了，挑出要發布的檔、放進 wei 自帶的 Python（tools/runtime/build.sh），照 tools/runtime/runtime.json 每個平台開一台機器跑 wei 的每一個 hook；
+# 有一個平台不過，release 不動。都過了，看每個外掛跟現在的 release 比：
 #   - 有外掛的檔改了、version 也升了（或 release 上還沒有這個外掛）→ 把使用者用得到的檔（tools/release.sh 挑出）寫成 release 分支，就是發布；
 #     release 只放這一版，不留歷史。
 #   - 有外掛的檔改了但 version 沒升（或降了）→ 整次不發布，列出是哪個外掛；使用者的 Claude Code 只看 version 判斷有沒有新版，沒升版的改動不能混出去。
 #   - 外掛都沒改 → 不發布（只改了根目錄的 README、市集清單的，跟下一次發布一起出去）。
 # 要發布：驗收好以後把那個外掛 plugin.json 的 version 升上去再推。
-# 開 PR 到 dev 只跑測試。單元測試用跟本機一樣的 Docker 映像（python:3-alpine），背景 AI 和 claude 都是假的，不花額度。
+# 開 PR 到 dev 跑測試、打包和各平台的檢查，不發布。單元測試用跟本機一樣的 Docker 映像（python:3-alpine），背景 AI 和 claude 都是假的，不花額度。
 name: 測試與發布
 
 on:
@@ -57,11 +58,14 @@ jobs:
             process.exit(errors.length ? 1 : 0);
           '
 
-  release:
-    name: 發布
+  # 挑出要發布的檔，再把 wei 自帶的 Python 放進去（tools/runtime/build.sh）；打成一包給下面的檢查和發布用
+  # 用 tar 打包，因為 GitHub 的成品上傳會弄丟執行權限，macOS、Linux 的 runtime/python 要有執行權限才啟動得了
+  build:
+    name: 打包
     needs: test
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    outputs:
+      platforms: ${{ steps.platforms.outputs.list }}
     steps:
       - uses: actions/checkout@v5
 
@@ -73,6 +77,86 @@ jobs:
             echo "::error::release 裡帶了 tests/ 或 PLAN.md"
             exit 1
           fi
+
+      - name: 放進 wei 自帶的 Python
+        shell: bash
+        run: bash tools/runtime/build.sh "$RUNNER_TEMP/release/plugins/wei"
+
+      # 下面的檢查照 runtime.json 每個平台開一台機器
+      - name: 列出平台
+        id: platforms
+        shell: bash
+        run: echo "list=$(node -p "JSON.stringify(require('./tools/runtime/runtime.json').platforms)")" >> "$GITHUB_OUTPUT"
+
+      - name: 打包
+        shell: bash
+        run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/release.tgz" release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}/release.tgz
+          retention-days: 7
+
+  # 每個平台在自己的機器上，照 hooks.json 用自帶的 Python 跑 wei 的每一個 hook；有一個平台不過就不發布
+  check:
+    name: 檢查 ${{ matrix.platform.name }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.build.outputs.platforms) }}
+    runs-on: ${{ matrix.platform.runner }}
+    # 檢查印中文；Windows 的主控台預設不是 UTF-8
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}
+
+      # 先進資料夾再解開：Windows 的路徑有「D:」，GNU tar 會把它當成另一台主機
+      - name: 解開
+        shell: bash
+        run: cd "$RUNNER_TEMP" && tar -xzf release.tgz
+
+      - uses: actions/setup-python@v5
+        if: ${{ !matrix.platform.container }}
+        with:
+          python-version: '3.12'
+
+      - name: 跑 wei 的每一個 hook
+        if: ${{ !matrix.platform.container }}
+        shell: bash
+        run: python tools/runtime/check.py "$RUNNER_TEMP/release/plugins/wei" "${{ matrix.platform.name }}"
+
+      # Alpine（musl）在容器裡跑；容器裡另外裝一份 Python 只用來跑檢查，wei 用的還是自帶的那一份
+      - name: 跑 wei 的每一個 hook（容器）
+        if: ${{ matrix.platform.container }}
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/release:/release" -w /repo "${{ matrix.platform.container }}" \
+            sh -c 'apk add -q python3 && python3 tools/runtime/check.py /release/plugins/wei "${{ matrix.platform.name }}"'
+
+  release:
+    name: 發布
+    needs: [build, check]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}
+
+      - name: 解開打包好的檔
+        shell: bash
+        run: cd "$RUNNER_TEMP" && tar -xzf release.tgz
 
       # 每個外掛跟現在的 release 比，決定這次發不發布（寫進 PUBLISH）
       - name: 比版本號

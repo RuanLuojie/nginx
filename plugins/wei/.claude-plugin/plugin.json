@@ -9,14 +9,5 @@
   },
   "homepage": "https://github.com/RuanLuojie/nginx/tree/release/plugins/wei",
   "repository": "https://github.com/RuanLuojie/nginx",
-  "license": "MIT",
-  "userConfig": {
-    "python": {
-      "type": "string",
-      "title": "Python 指令",
-      "description": "啟動 Python 的指令名稱或完整路徑，一定要填（沒填的話 hook 都會失敗）。macOS、Linux 填 python3；Windows 填 python 或 py（或 python.exe 的完整路徑）。",
-      "required": true,
-      "default": "python3"
-    }
-  }
+  "license": "MIT"
 }

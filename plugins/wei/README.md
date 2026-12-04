@@ -46,14 +46,11 @@ wei 讓 Claude 照作者的思維做事：一件事追到只剩一個答案才�
    claude plugin marketplace add RuanLuojie/nginx
    ```
 
-2. 安裝，並告訴它 Python 的指令（每個系統都要）：
+2. 安裝。不用先裝 Python，wei 自己帶了；哪些電腦能用，見 nginx 的 [README](../../README.md#wei-可以用的電腦)：
 
    ```
-   claude plugin install wei@nginx --config python=python3
+   claude plugin install wei@nginx
    ```
-
-   Windows 把 `python3` 換成 `python` 或 `py`，或 `python.exe` 的完整路徑。
-
 3. 重新開一個 `claude` 對話，或在開著的對話輸入 `/reload-plugins`。
 
 ## 4. 怎麼用

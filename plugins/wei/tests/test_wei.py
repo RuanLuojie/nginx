@@ -255,15 +255,16 @@ class Declarations(unittest.TestCase):
         for event in hooks.values():
             for group in event:
                 for hook in group['hooks']:
-                    self.assertEqual(hook['command'], '${user_config.python}')
-                    self.assertEqual(hook['args'][:2], ['-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py'])
+                    # 用外掛自帶的 Python：exec 形式，Windows 找到 runtime/python.exe，macOS、Linux 跑 runtime/python 那支 sh 腳本
+                    self.assertEqual(hook['command'], '${CLAUDE_PLUGIN_ROOT}/runtime/python')
+                    self.assertEqual(hook['args'][:3], ['-I', '-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py'])
         writers = '^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$'
         self.assertEqual(hooks['PreToolUse'][0]['matcher'], writers)
         self.assertEqual(hooks['PostToolUse'][0]['matcher'], '^ExitPlanMode$|' + writers)
 
     def test_session_start_has_one_hook_per_part(self):
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']['SessionStart'][0]['hooks']
-        self.assertEqual([hook['args'] for hook in hooks], [['-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py', str(part)] for part in range(PARTS)])
+        self.assertEqual([hook['args'] for hook in hooks], [['-I', '-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py', str(part)] for part in range(PARTS)])
 
     def test_plugin_json(self):
         plugin = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))
@@ -271,7 +272,18 @@ class Declarations(unittest.TestCase):
         self.assertRegex(plugin['version'], r'^\d+\.\d+\.\d+$')
         self.assertEqual(plugin['license'], 'MIT')
         self.assertNotIn('@', json.dumps(plugin))
-        self.assertTrue(plugin['userConfig']['python']['required'])
+        # 不叫使用者填 Python 指令
+        self.assertNotIn('userConfig', plugin)
+
+    def test_runtime_launcher(self):
+        # runtime/python 認得的平台名，跟 tools/runtime/runtime.json 的平台一樣（windows-x64 不經過這支）
+        launcher = (ROOT / 'runtime' / 'python').read_text(encoding='utf-8')
+        self.assertTrue(launcher.startswith('#!/bin/sh\n'))
+        self.assertNotIn('\r', launcher)
+        spec = json.loads((ROOT.parent.parent / 'tools' / 'runtime' / 'runtime.json').read_text(encoding='utf-8'))
+        names = {platform['name'] for platform in spec['platforms']}
+        self.assertEqual(names, {'windows-x64', 'mac-arm64', 'mac-x64', 'linux-glibc-x64', 'linux-glibc-arm64', 'linux-musl-x64', 'linux-musl-arm64'})
+        self.assertIn('bin/python3.12', launcher)
 
     def test_sub_ais_are_locked(self):
         # 子 AI：沒有對話記憶、不載入 CLAUDE.md，只有讀檔、搜尋、讀網頁，用 sonnet

@@ -6,26 +6,26 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py", "0"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py", "0"],
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py", "1"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py", "1"],
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py", "2"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py", "2"],
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py", "3"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py", "3"],
             "timeout": 10
           }
         ]
@@ -36,8 +36,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
             "timeout": 5
           }
         ]
@@ -48,8 +48,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
             "timeout": 5
           }
         ]
@@ -61,8 +61,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
             "timeout": 5
           }
         ]
@@ -74,8 +74,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
             "timeout": 5
           }
         ]
@@ -86,8 +86,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"],
             "timeout": 5
           }
         ]
