@@ -35,10 +35,16 @@ HANDLERS = {'knowledge_get': knowledge_get}
 def _unknown(connection, arguments):
     return {'text': M['unknown_tool'], 'error': True}
 
+def _opened():
+    # 開連線：工具收不到是哪段對話，專案照這支程式開起來時所在的資料夾（Claude Code 在開對話的資料夾開它）
+    connection = db.connect()
+    db.enter(connection, '', os.getcwd())
+    return connection
+
 def _call(params):
     # tools/call：跑工具；資料庫出錯回一段說明
     name = edge.peek(params, ('name',), '')
-    reply = edge.sqlite(lambda: edge.lookup(HANDLERS, name, _unknown)(db.connect(), edge.peek(params, ('arguments',), {})), {'text': M['failed'], 'error': True})
+    reply = edge.sqlite(lambda: edge.lookup(HANDLERS, name, _unknown)(_opened(), edge.peek(params, ('arguments',), {})), {'text': M['failed'], 'error': True})
     return {'result': {'content': [{'type': 'text', 'text': reply['text']}], 'isError': reply['error']}}
 
 TOOLS = [{'name': 'knowledge_get', 'description': text.say('tool-knowledge_get'), 'annotations': {'readOnlyHint': True},

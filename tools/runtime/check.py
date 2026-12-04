@@ -14,8 +14,8 @@ SAMPLES = {
     'SessionStart': [{'source': 'startup'}],
     'UserPromptSubmit': [{'prompt': '幫我看這份計畫'}, {'prompt': '/wei:style 測試'}],
     'PreToolUse': [{'tool_name': 'Write', 'tool_input': {'file_path': 'notes/a.md', 'content': 'x'}}],
-    'PostToolUse': [{'tool_name': 'Write', 'tool_input': {'file_path': 'docs/PLAN.md', 'content': 'x'}}, {'tool_name': 'ExitPlanMode', 'tool_input': {}}],
-    'PostToolUseFailure': [{'tool_name': 'Bash', 'tool_input': {'command': 'false'}, 'error': 'exit 1'}],
+    'PostToolUse': [{'tool_name': 'Write', 'tool_input': {'file_path': 'docs/PLAN.md', 'content': 'x'}}],
+    'Stop': [{'last_assistant_message': '好了', 'transcript_path': '', 'stop_hook_active': False}, {'last_assistant_message': '好了', 'transcript_path': '', 'stop_hook_active': True}],
     'SessionEnd': [{'reason': 'other'}],
 }
 

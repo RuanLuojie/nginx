@@ -66,7 +66,13 @@ def prompt(connection):
 
 # 判斷：哪個時間點 → 做什麼；背景 AI 自己的對話（SSOT_INTERNAL=1）什麼都不做
 EVENTS = {'SessionStart': opening, 'PreToolUse': before_file, 'PreCompact': forgetting, 'SessionEnd': forgetting, 'UserPromptSubmit': prompt}
-RUNS = {True: lambda: {}, False: lambda: edge.sqlite(lambda: edge.lookup(EVENTS, EVENT, lambda connection: {})(db.connect()), {})}
+def _opened():
+    # 開連線，設好這段對話和它的專案（第一次來時記下開對話時所在的資料夾）：之後只看、只給這個專案的知識
+    connection = db.connect()
+    db.enter(connection, SESSION, GIVEN['cwd'])
+    return connection
+
+RUNS = {True: lambda: {}, False: lambda: edge.sqlite(lambda: edge.lookup(EVENTS, EVENT, lambda connection: {})(_opened()), {})}
 
 edge.stdout_write(json.dumps(RUNS[edge.environ(H['internal_env']) == '1'](), ensure_ascii=False))
 edge.sqlite(lambda: [later() for later in LATER], None)

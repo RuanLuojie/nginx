@@ -20,7 +20,7 @@ def _cut(connection, prep, found):
     # 把 found 這幾條知識切好存起來
     splitter, special, stamp, aliases = prep
     cues = db.cues(connection, [row['id'] for row in found])
-    [db.set_terms(connection, row['id'], row['version'], stamp, splitter.words(' '.join([row['aspect'], row['content'], *cues.get(row['id'], [])]), special))
+    [db.set_terms(connection, row['row_id'], row['version'], stamp, splitter.words(' '.join([row['aspect'], row['content'], *cues.get(row['id'], [])]), special))
      for row in found]
 
 def refresh(connection):

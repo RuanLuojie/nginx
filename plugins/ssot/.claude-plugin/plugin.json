@@ -2,7 +2,7 @@
   "name": "ssot",
   "displayName": "Single Source of Truth (SSOT)",
   "version": "0.5.1",
-  "description": "SSOT（Single Source of Truth）：記住你在對話裡定下來的事實、決定、偏好，一件事只存一條，變了就改寫那一條。你之後講到相關的事，程式自動把那些知識交給 Claude，你不用重講；讀改檔案前也給綁在那個檔上的知識。會花額度（對話壓縮前、結束時，背景 AI 整理一次那一段對話；模型可以在外掛選項 model 選，沒選用 sonnet）。",
+  "description": "ssot：記住你在對話裡定下的事，之後你講到相關的事，自動交給 Claude，不用重講。會花額度（對話壓縮前、結束時，背景 AI 記一次；模型在外掛選項 model 選，沒選用 sonnet）。",
   "author": {
     "name": "RuanLuojie",
     "url": "https://github.com/RuanLuojie"

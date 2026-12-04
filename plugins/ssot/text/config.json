@@ -32,6 +32,7 @@
     "hook": {
       "payload": {
         "session_id": "",
+        "cwd": "",
         "prompt_id": "",
         "transcript_path": "",
         "last_assistant_message": "",
@@ -142,7 +143,7 @@
           "message": "要改寫或刪掉的那一條，這次沒有給你看過完整內容；下面附上它的現況，看過再決定"
         },
         {
-          "pattern": "^version$",
+          "pattern": "^version$|UNIQUE constraint failed: knowledge\\.item_id, knowledge\\.version",
           "message": "版本對不上：這條已經被改過，或編號不是知識；下面附上現況，照現況重寫"
         },
         {
@@ -158,8 +159,8 @@
           "message": "同名的知識已經存在：要改它就用 rewrite 加它的編號和版本，不要再 create 一條"
         },
         {
-          "pattern": "FOREIGN KEY",
-          "message": "這條還被別條的 uses 用到，或 uses 指到不存在的編號：先改寫用到它的那幾條，再刪"
+          "pattern": "still_used",
+          "message": "這條還被別條的 uses 用到：先改寫用到它的那幾條，再刪"
         },
         {
           "pattern": "uses_cycle",
@@ -167,7 +168,7 @@
         },
         {
           "pattern": "not_knowledge",
-          "message": "uses 只能指向知識的編號"
+          "message": "uses 只能指向知識的編號；改寫、刪除也只能用知識的編號"
         },
         {
           "pattern": "subject_filled",

@@ -7,6 +7,8 @@ DATA = pathlib.Path(tempfile.mkdtemp(prefix='kn-test-'))
 # 測試完把這次的資料夾刪掉，不留在暫存資料夾裡
 atexit.register(shutil.rmtree, DATA, True)
 os.environ['CLAUDE_PLUGIN_DATA'] = str(DATA)
+# 測試的每段對話都在這個資料夾開（同一個專案）
+PROJECT = str(DATA / 'project')
 sys.path.insert(0, str(HOOKS))
 sys.argv = sys.argv[:1]
 from kn import db, edge, find, render, seek, text, turn, words  # noqa: E402
@@ -17,13 +19,20 @@ def fresh():
     # 每個測試一個新的資料庫
     for name in ('knowledge.db', 'knowledge.db-wal', 'knowledge.db-shm'):
         (DATA / name).unlink(missing_ok=True)
-    return db.connect()
+    return opened()
+
+
+def opened(session='S', folder=PROJECT):
+    # 開一條連線，設好是哪段對話、哪個專案（每段測試的對話都在同一個資料夾開）
+    connection = db.connect()
+    db.enter(connection, session, folder)
+    return connection
 
 def op(**given):
     return job.shaped_op(given)
 
 def hook(payload):
-    done = subprocess.run([sys.executable, '-B', str(HOOKS / 'knowledge.py')], input=json.dumps(payload), capture_output=True, text=True, env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(DATA)})
+    done = subprocess.run([sys.executable, '-B', str(HOOKS / 'knowledge.py')], input=json.dumps({'cwd': PROJECT, **payload}), capture_output=True, text=True, env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(DATA)})
     return json.loads(done.stdout)
 
 def item(connection, subject, aspect, content, kind='fact', reason=''):
@@ -61,7 +70,7 @@ class Constraints(unittest.TestCase):
     def test_used_cannot_be_deleted(self):
         a, b = item(self.c, 'a', 'x', '1'), item(self.c, 'b', 'x', '2')
         db.set_uses(self.c, b, [a])
-        self.assertIn('FOREIGN KEY', self.blocked(lambda: db.delete_item(self.c, a, db.items(self.c, [a])[0]['version'])))
+        self.assertIn('still_used', self.blocked(lambda: db.delete_item(self.c, a, db.items(self.c, [a])[0]['version'])))
 
     def test_link_bumps_version(self):
         a, b = item(self.c, 'a', 'x', '1'), item(self.c, 'b', 'x', '2')
@@ -76,7 +85,8 @@ class Constraints(unittest.TestCase):
         self.assertEqual(db.add_job(self.c, 'S', '/t.jsonl', 5, 9), 0)
         self.assertTrue(db.add_job(self.c, 'other', '/o.jsonl', 0, 3))
         self.assertEqual(db.organized_until(self.c, 'S'), 0)
-        db.finish(self.c, first, 'done', '', 5)
+        self.assertEqual(db.add_piece(self.c, 'S', '/t.jsonl', 0, 5, first, 'done', ''), '')
+        self.assertEqual(db.end_job(self.c, 'S', first), '')
         self.assertEqual(db.organized_until(self.c, 'S'), 5)
         self.assertTrue(db.add_job(self.c, 'S', '/t.jsonl', 5, 9))
 
@@ -148,7 +158,7 @@ class Upgrade(unittest.TestCase):
         original = db.PATH
         db.PATH = path
         self.addCleanup(lambda: setattr(db, 'PATH', original))
-        return db.connect()
+        return opened()
 
     def old(self, name, version, rows):
         import sqlite3
@@ -221,7 +231,7 @@ class Upgrade(unittest.TestCase):
         upgraded = self.opened(self.old('once.db', 4, [('fact', '天空', '顏色', '藍的', 1)]))
         db.add_job(upgraded, 'S', '/t.jsonl', 0, 5)
         db._step(upgraded, 5, 'upgrade.sql')
-        self.assertEqual(upgraded.execute("SELECT count(*) FROM knowledge WHERE type = 'job'").fetchone()[0], 1)
+        self.assertEqual(upgraded.execute("SELECT count(*) FROM knowledge WHERE type = 'start'").fetchone()[0], 1)
         self.assertEqual(upgraded.execute('PRAGMA user_version').fetchone()[0], db.VERSION)
 
     def test_backup_before_upgrade_is_kept(self):
@@ -382,7 +392,7 @@ class Split(unittest.TestCase):
 
     def outcome(self):
         # 這次整理每一塊的結果：寫成就是 done，有用備援的那一塊是 fallback，沒寫成的那一塊是 refused 或 failed
-        return set(row[0] for row in self.c.execute("SELECT outcome FROM knowledge WHERE type = 'job'"))
+        return set(row[0] for row in self.c.execute("SELECT outcome FROM knowledge WHERE type = 'piece'"))
 
     def test_nothing_blocked_one_ask(self):
         job.organize(self.c, 'S', str(self.path))
@@ -546,21 +556,31 @@ class Organize(unittest.TestCase):
         self.assertNotIn('注意不要用簡體中文', self.asked[1].split('## 這一段')[1].split('這一段的對話')[1])
         self.assertEqual(db.organized_until(self.c, 'S'), 3)
 
+    def done_at(self, attempt):
+        # 第幾次整理結束了沒有
+        return self.c.execute("SELECT count(*) FROM knowledge WHERE type = 'end' AND session_key = 'S' AND attempt = ?", (attempt,)).fetchone()[0]
+
+    def expire(self, attempt):
+        # 讓第幾次整理過了時限（測試裡直接改時限，代替等時間過去）
+        self.c.execute("UPDATE knowledge SET deadline = 0 WHERE type IN ('start', 'renew') AND session_key = 'S' AND attempt = ?", (attempt,))
+
     def test_stuck_one_is_released(self):
-        # 過了時限還沒結果的整理寫失敗讓出來，從同一列重來
+        # 過了時限還沒結束的整理，下一次照常開始、從同一列重來；不替卡住的那次寫結果
         stuck = db.add_job(self.c, 'S', str(self.path), 0, 2)
-        self.c.execute('UPDATE knowledge SET deadline = 0 WHERE id = ?', (stuck,))
+        self.expire(stuck)
         job.organize(self.c, 'S', str(self.path))
         self.assertEqual(db.organized_until(self.c, 'S'), 2)
-        self.assertEqual(self.c.execute('SELECT outcome FROM knowledge WHERE id = ?', (stuck,)).fetchone()[0], 'failed')
+        self.assertEqual((self.done_at(stuck), self.done_at(stuck + 1)), (0, 1))
 
     def test_taken_over_job_is_not_overwritten(self):
         # 過了時限被別支寫成失敗、接手的那一列，原本那支不能再把結果蓋回去，也不能再延長時限
         mine = db.add_job(self.c, 'S', str(self.path), 0, 2)
-        self.c.execute('UPDATE knowledge SET deadline = 0 WHERE id = ?', (mine,))
-        job._busy(self.c, 'S')
-        self.assertEqual(db.finish(self.c, mine, 'done', '', 2), 0)
-        self.assertEqual(db.renew(self.c, mine), 0)
+        self.expire(mine)
+        self.assertFalse(job._busy(self.c, 'S'))
+        self.assertTrue(db.add_job(self.c, 'S', str(self.path), 0, 2))
+        self.assertIn('job_taken_over', db.add_piece(self.c, 'S', str(self.path), 0, 2, mine, 'done', ''))
+        self.assertIn('job_taken_over', db.renew(self.c, 'S', mine))
+        self.assertIn('job_taken_over', db.end_job(self.c, 'S', mine))
         self.assertEqual(db.organized_until(self.c, 'S'), 0)
 
     def test_catch_up_skips_current_and_missing(self):
@@ -740,7 +760,7 @@ class Cues(unittest.TestCase):
         self.assertIn(('PH', 'PrintHub'), db.aliases(self.c))
         self.assertEqual(db.cues(self.c, [made]), {made: ['安裝檔', '要裝幾個檔']})
         job.apply_all(batch, [op(op='rewrite', id=made, version=1, keywords=['安裝精靈'])])
-        self.assertEqual(db.cues(self.c, [made]), {made: ['要裝幾個檔', '安裝精靈']})
+        self.assertEqual(sorted(db.cues(self.c, [made])[made]), sorted(['要裝幾個檔', '安裝精靈']))
         self.assertEqual(batch.touched, [made, made])
 
     def test_upgrade_from_version_2_keeps_rows(self):
@@ -760,10 +780,10 @@ class Cues(unittest.TestCase):
         raw.close()
         original = db.PATH
         db.PATH = old
-        upgraded = db.connect()
+        upgraded = opened()
         db.PATH = original
         self.assertEqual(upgraded.execute('PRAGMA user_version').fetchone()[0], db.VERSION)
-        self.assertEqual([tuple(row) for row in upgraded.execute('SELECT id, type, version FROM knowledge ORDER BY id')], [tuple(row) for row in before])
+        self.assertEqual([tuple(row) for row in upgraded.execute("SELECT id, type, version FROM knowledge WHERE type != 'session' ORDER BY id")], [tuple(row) for row in before])
         self.assertEqual(json.loads(db.items(upgraded, [1])[0]['uses_ids']), [2])
         self.assertEqual(upgraded.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE 'knowledge_fts%'").fetchone()[0], 0)
         db.add_names(upgraded, '天空', ['sky'])
@@ -771,6 +791,103 @@ class Cues(unittest.TestCase):
         # 一路升上來的，和新建的有一樣的索引、觸發器（重建表時舊表上的索引不能跟著舊表被刪掉）
         shape = lambda connection: sorted(tuple(row) for row in connection.execute("SELECT type, name FROM sqlite_master WHERE type IN ('index', 'trigger', 'view') AND name NOT LIKE 'sqlite_%'").fetchall())
         self.assertEqual(shape(upgraded), shape(fresh()))
+
+class Projects(unittest.TestCase):
+    # 一個專案一份知識：專案是寫它的那段對話開的時候所在的資料夾；別的專案的知識看不到、也改不到
+    def setUp(self):
+        self.c = fresh()
+        self.other = str(DATA / 'other-project')
+
+    def test_other_project_sees_nothing(self):
+        sky = item(self.c, '天空', '顏色', '藍的')
+        b = opened('B', self.other)
+        self.assertEqual(db.items(b, [sky]), [])
+        self.assertEqual(db.named(b, ['天空']), [])
+        self.assertEqual(db.item_count(b), 0)
+        self.assertNotIn(('天空', '天空'), db.aliases(b))
+        # 同一個名稱在別的專案可以再寫一條，互不相干
+        here = item(b, '天空', '顏色', '灰的')
+        self.assertEqual([row['content'] for row in db.named(b, ['天空'])], ['灰的'])
+        self.assertEqual([row['content'] for row in db.named(self.c, ['天空'])], ['藍的'])
+        self.assertNotEqual(here, sky)
+
+    def test_other_project_cannot_rewrite(self):
+        sky = item(self.c, '天空', '顏色', '藍的')
+        b = opened('B', self.other)
+        self.assertEqual(edge.refused(lambda: db.update_item(b, op(op='rewrite', id=sky, version=1, content='紅的'))), 'version')
+        self.assertEqual(db.items(self.c, [sky])[0]['content'], '藍的')
+
+    def test_prompt_only_gets_own_project(self):
+        item(self.c, 'PrintHub', '列印', 'Voiding 那一行不印')
+        reply = hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'P1', 'prompt': 'Voiding 那一行要不要印'})
+        self.assertIn('Voiding', reply['hookSpecificOutput']['additionalContext'])
+        reply = hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'P2', 'cwd': self.other, 'prompt': 'Voiding 那一行要不要印'})
+        self.assertEqual(reply, {})
+
+    def test_folder_is_the_first_one(self):
+        # 一段對話只記第一次的資料夾，之後再來（例：中途換了資料夾）不換
+        self.assertEqual(db.enter(self.c, 'S', self.other), edge.normalized_path(PROJECT))
+        hook({'hook_event_name': 'UserPromptSubmit', 'session_id': 'S', 'cwd': self.other, 'prompt': '好'})
+        self.assertEqual(self.c.execute("SELECT count(*) FROM knowledge WHERE type = 'session' AND session_key = 'S'").fetchone()[0], 1)
+
+    def test_old_knowledge_goes_to_the_first_folder(self):
+        # 舊版寫的知識（沒記是哪段對話寫的）歸到第一段記下資料夾的對話的資料夾
+        self.c.execute("DELETE FROM knowledge WHERE type = 'session'")
+        self.c.execute("INSERT INTO knowledge (type, subject, aspect, content, version, created_at, updated_at) VALUES ('fact', '天空', '顏色', '藍的', 3, 1, 1)")
+        first = opened('first', self.other)
+        later = opened('later', PROJECT)
+        self.assertEqual([row['version'] for row in db.named(first, ['天空'])], [3])
+        self.assertEqual(db.named(later, ['天空']), [])
+
+    def test_organize_takes_folder_from_transcript(self):
+        # 還沒記下資料夾的對話（例：外掛更新前開的），整理時從對話檔記的 cwd 取
+        path = DATA / 'cwd.jsonl'
+        path.write_text(json.dumps({'type': 'user', 'cwd': self.other, 'message': {'content': '好'}}), encoding='utf-8')
+        original = job._asked
+        job._asked = lambda stage, question, chosen: {'values': [{'op': 'create', 'ref': 'a', 'type': 'fact', 'subject': '海', 'aspect': '顏色', 'content': '藍'}],
+                                                      'ok': True, 'why': '', 'kind': 'ok', 'models': [chosen]}
+        self.addCleanup(lambda: setattr(job, '_asked', original))
+        job.organize(self.c, 'T', str(path))
+        self.assertEqual([row['content'] for row in db.named(opened('B', self.other), ['海'])], ['藍'])
+        self.assertEqual(db.named(opened('S', PROJECT), ['海']), [])
+
+class Events(unittest.TestCase):
+    # 只存發生過的事：改寫、刪除都是新寫一列，原本的列不動；現在的樣子由 vw_knowledge 算
+    def setUp(self):
+        self.c = fresh()
+
+    def rows(self, item_id):
+        return [tuple(row) for row in self.c.execute("SELECT type, version, content FROM knowledge WHERE id = ? OR item_id = ? AND type IN ('fact', 'decision', 'preference', 'removed') ORDER BY id", (item_id, item_id))]
+
+    def test_rewrite_and_delete_add_rows(self):
+        sky = item(self.c, '天空', '顏色', '藍的')
+        db.update_item(self.c, op(op='rewrite', id=sky, version=1, content='白天藍'))
+        self.assertEqual(db.items(self.c, [sky])[0]['content'], '白天藍')
+        db.delete_item(self.c, sky, 2)
+        self.assertEqual(db.items(self.c, [sky]), [])
+        self.assertEqual(self.rows(sky), [('fact', 1, '藍的'), ('fact', 2, '白天藍'), ('removed', 3, None)])
+
+    def test_stale_version_is_blocked(self):
+        sky = item(self.c, '天空', '顏色', '藍的')
+        db.update_item(self.c, op(op='rewrite', id=sky, version=1, content='白天藍'))
+        self.assertEqual(edge.refused(lambda: db.update_item(self.c, op(op='rewrite', id=sky, version=1, content='紅'))), 'version')
+        self.assertEqual(edge.refused(lambda: db.delete_item(self.c, sky, 1)), 'version')
+
+    def test_rewrite_keeps_links_and_bumps_version(self):
+        color, sky = item(self.c, '顏色', '怎麼看到', '波長'), item(self.c, '天空', '顏色', '藍的')
+        db.set_uses(self.c, sky, [color])
+        db.update_item(self.c, op(op='rewrite', id=sky, version=2, content='白天藍'))
+        row = db.items(self.c, [sky])[0]
+        self.assertEqual((row['version'], json.loads(row['uses_ids'])), (3, [color]))
+
+    def test_prune_drops_terms_of_old_versions(self):
+        sky = item(self.c, '天空', '顏色', '藍的')
+        seek.refresh(self.c)
+        db.update_item(self.c, op(op='rewrite', id=sky, version=1, content='白天藍'))
+        seek.refresh(self.c)
+        db.prune(self.c, 30)
+        versions = {row[0] for row in self.c.execute("SELECT version FROM knowledge WHERE type = 'terms'")}
+        self.assertEqual(versions, {2})
 
 class Marketplace(unittest.TestCase):
     # 市集列出的就是 plugins/ 底下的每一個資料夾；README 每個外掛都有安裝指令
@@ -825,7 +942,7 @@ class Rename(unittest.TestCase):
     def old_knowledge(self, folder):
         # 舊資料夾裡有一條知識和一份備份；回那條知識的編號
         db.PATH, db.FORMER, db.REPLACED = folder / 'knowledge.db', [], []
-        c = db.connect()
+        c = opened()
         sky = item(c, '天空', '顏色', '藍的')
         c.close()
         (folder / 'backup').mkdir()
@@ -837,14 +954,14 @@ class Rename(unittest.TestCase):
         sky = self.old_knowledge(old)
         older.mkdir()
         db.PATH, db.FORMER, db.REPLACED = new / 'knowledge.db', [old, older], []
-        moved = db.connect()
+        moved = opened()
         self.assertEqual(db.items(moved, [sky])[0]['content'], '藍的')
         self.assertTrue((new / 'backup' / 'knowledge-2026-01-01.db').exists())
         self.assertFalse(old.exists())
         self.assertFalse(older.exists())
         item(moved, '天空', '溫度', '冷')
         moved.close()
-        again = db.connect()
+        again = opened()
         self.assertEqual(len(db.named(again, ['天空'])), 2)
 
     def test_replaced_plugin_folder_is_removed_and_current_folder_kept(self):
@@ -854,7 +971,7 @@ class Rename(unittest.TestCase):
         replaced.mkdir()
         (replaced / 'memory.db').write_bytes(b'x')
         db.PATH, db.FORMER, db.REPLACED = current / 'knowledge.db', [current], [replaced]
-        c = db.connect()
+        c = opened()
         self.assertEqual(db.items(c, [sky])[0]['content'], '藍的')
         self.assertFalse(replaced.exists())
         self.assertTrue(current.exists())
@@ -907,7 +1024,7 @@ class Released(unittest.TestCase):
                 self.keep_paths()
                 parent = self.open_copy(fixture, 'ssot-hardskill')
                 db.PATH, db.FORMER = parent / 'ssot-hardskill' / 'knowledge.db', []
-                c = db.connect()
+                c = opened()
                 self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], db.VERSION)
                 self.assertEqual({row['id']: row['content'] for row in db.items(c, list(self.KEPT))}, self.KEPT)
                 fresh = item(c, '天空', '溫度', '冷')
@@ -921,7 +1038,7 @@ class Released(unittest.TestCase):
                 self.keep_paths()
                 parent = self.open_copy(fixture, 'ssot-hardskill')
                 db.PATH, db.FORMER = parent / 'ssot-nginx' / 'knowledge.db', [parent / 'ssot-hardskill', parent / 'knowledge-hardskill']
-                c = db.connect()
+                c = opened()
                 self.assertEqual({row['id']: row['content'] for row in db.items(c, list(self.KEPT))}, self.KEPT)
                 self.assertFalse((parent / 'ssot-hardskill').exists())
                 c.close()

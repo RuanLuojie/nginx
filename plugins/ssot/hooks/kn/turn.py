@@ -72,6 +72,10 @@ class Transcript:
 def transcript(path):
     return Transcript(path)
 
+def folder(paper):
+    # 這段對話開的時候所在的資料夾：對話檔裡第一列記的 cwd（一列一列往下找，找到就停）；都沒有是空字串
+    return next(filter(None, (edge.shaped(row.get('cwd'), '') for row in paper.rows(0, len(paper)))), '')
+
 def _last_text(row):
     # 一列裡主 AI 寫的最後一段文字（不是主 AI 的、沒有文字的是空字串）
     return ''.join([edge.peek(piece, ('text',), '') for piece in _pieces([row], 'assistant', 'text')][-1:])

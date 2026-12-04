@@ -124,33 +124,25 @@ class Batch:
 # 判斷：uses 的一項是什麼 → 編號照用；同一批 create 的代號換成編號（找不到是 0）；其他是 0
 TARGETS = {int: lambda batch, value: value, str: lambda batch, value: batch.refs.get(value, 0)}
 
-def _uses(batch, item_id, op):
-    # 給了 uses 才整份換掉；有找不到的代號就擋
+def _parts(batch, op):
+    # 這一版掛的東西：給了才換掉（None 是沒給，照現在那一版帶過來）；uses 的代號換成編號，綁的檔只留這一輪讀改過的
     targets = [edge.lookup(TARGETS, type(value), lambda batch, value: 0)(batch, value) for value in op['uses']]
-    replace = lambda: first([lambda: {True: CODES['unknown_ref'], False: ''}[0 in targets], lambda: edge.refused(lambda: db.set_uses(batch.connection, item_id, targets))])
-    return {True: replace, False: lambda: ''}[op['set_uses']]()
-
-def _files(batch, item_id, op):
-    # 給了 files 才整份換掉；只留這一輪讀改過的檔
     paths = list(filter(batch.files.__contains__, map(edge.normalized_path, filter(None, (edge.shaped(value, '') for value in op['files'])))))
-    return {True: lambda: edge.refused(lambda: db.set_files(batch.connection, item_id, paths)), False: lambda: ''}[op['set_files']]()
+    given = {'uses': targets, 'files': paths, 'keywords': op['keywords'], 'says': op['says']}
+    flags = {'uses': op['set_uses'], 'files': op['set_files'], 'keywords': op['set_keywords'], 'says': op['set_says']}
+    return {key: {True: value, False: None}[flags[key]] for key, value in given.items()}
 
-def _cues(batch, item_id, op):
-    # 給了 names 就加進這條的東西的叫法（叫法只會越來越多，不會整份換掉：別條知識也在用）；給了 keywords、says 就整份換掉
-    # 判斷：names、keywords、says 各有沒有給 → 寫、或不動
-    subject = db.items(batch.connection, [item_id])[0]['subject']
-    names = {True: lambda: edge.refused(lambda: db.add_names(batch.connection, subject, op['names'])), False: lambda: ''}[op['set_names']]
-    kinds = [{True: lambda kind=kind, key=key: edge.refused(lambda: db.set_cues(batch.connection, item_id, kind, op[key])), False: lambda: ''}[op['set_' + key]]
-             for kind, key in (('keyword', 'keywords'), ('say', 'says'))]
-    return first([names, *kinds])
+def _known_refs(parts):
+    # 給了 uses、裡面有找不到的代號就擋
+    return {True: CODES['unknown_ref'], False: ''}[0 in next(filter(lambda value: value is not None, [parts['uses']]), [])]
+
+def _names(batch, subject, op):
+    # 給了 names 就加進這條的東西的叫法（叫法只會越來越多，不會整份換掉：別條知識也在用）
+    return {True: lambda: edge.refused(lambda: db.add_names(batch.connection, subject, op['names'])), False: lambda: ''}[op['set_names']]()
 
 def _seen(batch, item_id):
     # 改寫、刪掉之前要看過完整內容
     return {True: '', False: CODES['unseen']}[item_id in batch.seen]
-
-def _counted(holder):
-    # 改寫、刪掉時版本對不上（別的對話先改了，或編號不是知識）是 0 列
-    return {0: CODES['version']}.get(holder['count'], '')
 
 def _same(batch, op):
     # 新增前由程式核對有沒有重複：用這一條的名稱、面向、內容去比全部舊知識，找出跟它互相最像的那幾條（seek.same_as），
@@ -162,20 +154,21 @@ def _same(batch, op):
 
 def _create(batch, op):
     holder = {}
-    reason = first([lambda: _same(batch, op), lambda: edge.refused(lambda: holder.update(id=db.insert_item(batch.connection, op))),
-                    lambda: _uses(batch, holder['id'], op), lambda: _files(batch, holder['id'], op), lambda: _cues(batch, holder['id'], op)])
+    parts = _parts(batch, op)
+    reason = first([lambda: _same(batch, op), lambda: _known_refs(parts),
+                    lambda: edge.refused(lambda: holder.update(id=db.write(batch.connection, op, None, **parts))),
+                    lambda: _names(batch, op['subject'], op)])
     return reason, lambda: (batch.refs.update({op['ref']: holder['id']}), batch.seen.add(holder['id']), batch.touched.append(holder['id']))
 
 def _rewrite(batch, op):
-    holder = {}
-    reason = first([lambda: _seen(batch, op['id']), lambda: edge.refused(lambda: holder.update(count=db.update_item(batch.connection, op))),
-                    lambda: _counted(holder), lambda: _uses(batch, op['id'], op), lambda: _files(batch, op['id'], op), lambda: _cues(batch, op['id'], op)])
+    parts = _parts(batch, op)
+    reason = first([lambda: _seen(batch, op['id']), lambda: _known_refs(parts),
+                    lambda: edge.refused(lambda: db.update_item(batch.connection, op, **parts)),
+                    lambda: _names(batch, db.items(batch.connection, [op['id']])[0]['subject'], op)])
     return reason, lambda: batch.touched.append(op['id'])
 
 def _delete(batch, op):
-    holder = {}
-    reason = first([lambda: _seen(batch, op['id']), lambda: edge.refused(lambda: holder.update(count=db.delete_item(batch.connection, op['id'], op['version']))),
-                    lambda: _counted(holder)])
+    reason = first([lambda: _seen(batch, op['id']), lambda: edge.refused(lambda: db.delete_item(batch.connection, op['id'], op['version']))])
     return reason, lambda: None
 
 # 判斷：背景 AI 交來的是哪一種 → 怎麼寫；不認得的直接擋
@@ -316,48 +309,48 @@ def _settle(connection, paper, start, end, chosen, renew, tried):
 
 # ---- 一段對話：只整理還沒寫成的地方（從沒整理過的新內容，和之前沒寫成的那幾塊）----
 def _busy(connection, session):
-    # 這段對話正在跑的整理：過了時限的寫失敗讓出來（那一塊下次重來）；回還有沒有正在跑的
-    now = db.running(connection, session)
-    [db.finish(connection, row['id'], 'failed', H['gave_up'], row['end_line']) for row in filter(lambda row: row['stuck'], now)]
-    return any(not row['stuck'] for row in now)
+    # 這段對話有沒有還沒結束、時限還沒過的整理（過了時限的不用等：下一次 start 照常寫，接手它）
+    return any(not row['stuck'] for row in db.running(connection, session))
 
 def _wait(connection, session):
     # 等這段對話正在跑的整理做完（一直等到它結束或過了時限；用迴圈等，不會越等越深）
     [edge.sleep(L['job_wait_ms']) for _ in itertools.takewhile(lambda _: _busy(connection, session), itertools.count())]
 
-def _still_mine(count):
-    # 判斷：這次整理的紀錄還是不是自己的（過了時限會被別支寫成失敗、讓出去）→ 繼續、或停下這支（已經寫進去的知識留著）
-    {0: lambda: edge.blocked(H['taken_over'])}.get(count, lambda: None)()
+def _still_mine(reason):
+    # 判斷：這次整理還是不是自己的（過了時限被別支接手，延長、寫結果、結束都會被擋）→ 繼續、或停下這支（已經寫進去的知識留著）
+    {'': lambda: None}.get(reason, lambda: edge.blocked(H['taken_over']))()
 
-def _work(connection, job_id, session, path, paper, holes):
+def _work(connection, attempt, session, path, paper, holes):
     DAILY[edge.exists(BACKUPS / text.fill(W['backup_name'], day=edge.today()))](connection)
-    renew = lambda: _still_mine(db.renew(connection, job_id))
+    renew = lambda: _still_mine(db.renew(connection, session, attempt))
     pieces = [piece for start, end in holes for piece in _settle(connection, paper, start, end, model(), renew, frozenset())]
-    # 搶來的那一列記成第一塊的結果，其他塊各記一列；寫成的（done、fallback）才算蓋到那幾列
-    first = pieces[0]
-    _still_mine(db.finish(connection, job_id, first[2], first[3], first[1]))
-    [db.add_piece(connection, session, path, *piece) for piece in pieces[1:]]
-    [edge.log('piece', job=job_id, start=piece[0], end=piece[1], outcome=piece[2], why=piece[3]) for piece in pieces]
+    # 每一塊各記一列結果；寫成的（done、fallback）才算蓋到那幾列；都記好了才結束這次整理
+    [_still_mine(db.add_piece(connection, session, path, piece[0], piece[1], attempt, piece[2], piece[3])) for piece in pieces]
+    _still_mine(db.end_job(connection, session, attempt))
+    [edge.log('piece', session=session, attempt=attempt, start=piece[0], end=piece[1], outcome=piece[2], why=piece[3]) for piece in pieces]
 
 def _place(connection, session, path, paper):
     # 從舊版搬來的整理紀錄（只記了那一輪的編號）對上這個對話檔的列數；對不上的（對話檔裡找不到那一輪）留著不動
     waiting = db.unplaced(connection, session)
-    [db.place(connection, waiting[prompt], path, start, end) for prompt, (start, end) in turn.prompt_spans(paper, set(waiting)).items()]
+    [db.place(connection, session, path, prompt, start, end) for prompt, (start, end) in turn.prompt_spans(paper, set(waiting)).items()]
 
 def organize(connection, session, path):
+    # 這段對話的專案：它記下的資料夾，還沒記下就從對話檔裡記的 cwd 取、記下來；知識只在這個專案裡找、寫。
     # 等這段對話正在跑的整理結束，再搶「還沒寫成的地方」；別支先搶到了就交給它。
     # 對話檔先只讀成一行一行的字，要用到哪一列才解那一列的 JSON（補整理時不用把每個舊對話檔整份解開）
-    _wait(connection, session)
     paper = turn.transcript(path)
+    db.enter(connection, session, turn.folder(paper))
+    _wait(connection, session)
     _place(connection, session, path, paper)
     holes = db.gaps(db.covered(connection, session), len(paper))
     # 判斷：有沒有還沒寫成的地方 → 搶（從第一個空著的地方到檔尾）、或沒有要整理的
     claimed = {True: lambda: db.add_job(connection, session, path, holes[0][0], len(paper)), False: lambda: 0}[bool(holes)]()
-    [_work(connection, job_id, session, path, paper, holes) for job_id in filter(None, [claimed])]
+    [_work(connection, attempt, session, path, paper, holes) for attempt in filter(None, [claimed])]
 
 def catch_up(connection, current):
-    # 開新對話時：先把知識切好的詞補齊（詞典、知識庫的詞表變了要重切；在背景做，你送出一句話時就不用等），
-    # 再把裝好之後開過、對話檔還在、還沒整理完的舊對話補整理（正在開的這段不算）
+    # 開新對話時：先把這段對話的專案裡知識切好的詞補齊（詞典、知識庫的詞表變了要重切；在背景做，你送出一句話時就不用等），
+    # 再把裝好之後開過、對話檔還在、還沒整理完的舊對話補整理（正在開的這段不算；每段照它自己的專案）
+    db.enter(connection, current, '')
     seek.refresh(connection)
     [organize(connection, session, path) for session, path in filter(lambda pair: (pair[0] != current) & edge.exists(pair[1]), db.known_sessions(connection))]
 

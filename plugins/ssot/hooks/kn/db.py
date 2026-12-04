@@ -1,4 +1,4 @@
-# 知識資料庫（DATA/knowledge.db）：建表、升級，和 hook、背景工作、MCP 工具共用的每一句 SQL；讀取只查 vw_knowledge，寫入走表
+# 知識資料庫（DATA/knowledge.db）：建表、升級，和 hook、背景工作、MCP 工具共用的每一句 SQL；讀取只查 vw_knowledge，寫入只新增發生過的事
 import itertools, json, re, unicodedata
 
 from . import edge, text
@@ -43,7 +43,8 @@ def _step(connection, target, script):
 # 存放方式有改的每一步：升到第幾版、照哪一支 sql。舊版從它現在的版本開始，照順序做到最新，跨好幾版也一樣
 #   第 5 版：第 1～4 版重建表、搬資料（db/upgrade.sql）
 #   第 6 版：切好的詞改成一個詞一列、加照詞找知識的索引（db/upgrade-6.sql）
-STEPS = [(5, 'upgrade.sql'), (6, 'upgrade-6.sql')]
+#   第 7 版：改成只存發生過的事，知識分專案（db/upgrade-7.sql）
+STEPS = [(5, 'upgrade.sql'), (6, 'upgrade-6.sql'), (7, 'upgrade-7.sql')]
 VERSION = STEPS[-1][0]
 
 def _stepped(connection, version):
@@ -75,14 +76,38 @@ def _tidy():
     here = edge.normalized_path(PATH.parent)
     [edge.remove_tree(folder) for folder in filter(lambda folder: edge.normalized_path(folder) != here, filter(edge.exists, [*FORMER, *REPLACED]))]
 
+# 每條連線現在是哪段對話、哪個專案：vw_knowledge 只給這個專案的知識（ssot_project()），寫知識時記是這段對話寫的。
+# 連線開好時是空的（什麼知識都看不到），由 enter 設好
+_HERE = {}
+
+def _here(connection):
+    return _HERE.setdefault(id(connection), {'session': '', 'project': ''})
+
+def _who(connection):
+    # 寫知識的這段對話（沒有對話時存成 NULL）
+    return {'': None}.get(_here(connection)['session'], _here(connection)['session'])
+
 def connect():
     # 開一條連線；版本比程式舊就升上來，再清掉舊版留下的資料夾。判斷：從舊資料夾搬資料有沒有出錯 → 照常開、或停下（不開新的空資料庫，下次再搬）
     {True: lambda: None, False: lambda: edge.blocked('adopt_failed')}[_adopt()]()
     connection = edge.sqlite_open(PATH)
+    _HERE[id(connection)] = {'session': '', 'project': ''}
+    connection.create_function('ssot_project', 0, lambda: _here(connection)['project'])
     version = connection.execute('PRAGMA user_version').fetchone()[0]
     LEVELS[version >= VERSION](connection, version)
     _tidy()
     return connection
+
+def enter(connection, session, folder):
+    # 這條連線之後做的事屬於哪段對話、哪個專案。這段對話第一次來時記下它的資料夾（之後再來不換）；
+    # 專案是這段對話記下的資料夾，沒有對話（MCP 工具收不到）或還沒記下時用 folder
+    found = edge.normalized_path(folder) * bool(folder)
+    at = edge.now()
+    [connection.execute("INSERT OR IGNORE INTO knowledge (type, session_key, path, created_at, updated_at) VALUES ('session', ?, ?, ?, ?)", (session, found, at, at))
+     for _ in filter(all, [(session, found)])]
+    recorded = [row[0] for row in connection.execute("SELECT path FROM vw_knowledge WHERE type = 'session' AND session_key = ?", (session,))]
+    _HERE[id(connection)] = {'session': session, 'project': next(iter(recorded), found)}
+    return _HERE[id(connection)]['project']
 
 def rows(cursor):
     return [dict(row) for row in cursor]
@@ -93,7 +118,7 @@ def name(value):
 
 # ---- 讀 ----
 def items(connection, ids):
-    # 這些編號的知識（不是知識的編號不回），照給的順序
+    # 這些編號的知識（現在那一版；不是這個專案的知識、刪掉的、不是知識的編號不回），照給的順序
     found = {row['id']: row for row in rows(connection.execute('''SELECT * FROM vw_knowledge WHERE type IN (SELECT value FROM json_each(?))
         AND id IN (SELECT value FROM json_each(?))''', (KIND_LIST, json.dumps(list(ids)))))}
     return list(map(found.get, filter(found.__contains__, dict.fromkeys(ids))))
@@ -105,7 +130,7 @@ def named(connection, subjects):
         (KIND_LIST, json.dumps([name(subject) for subject in subjects]))))
 
 def same_name(connection, subject, aspect):
-    # 名稱一樣的那一條（新建時撞到唯一限制，重試要給它看）
+    # 名稱一樣的那一條（新建時撞到同名，重試要給它看）
     return rows(connection.execute('''SELECT * FROM vw_knowledge WHERE type IN (SELECT value FROM json_each(?))
         AND subject = ? COLLATE NOCASE AND aspect = ? COLLATE NOCASE''', (KIND_LIST, name(subject), name(aspect))))
 
@@ -135,42 +160,59 @@ def add_given(connection, key, given):
                            [(row['id'], key, row['version'], at, at) for row in given])
 
 def prune(connection, days):
-    # 超過 days 天的給過紀錄、沒寫成的整理紀錄刪掉（Claude Code 的對話檔預設也只留這麼久）；
-    # 寫成的整理紀錄（蓋到哪幾列）都留著，每段對話最後一列 context（記對話檔在哪）也留著：舊對話再打開時，只整理還沒寫成的地方
-    connection.execute('''DELETE FROM knowledge WHERE created_at < ? AND (type = 'given'
-        OR (type = 'job' AND outcome IN ('refused', 'failed'))
-        OR (type = 'context' AND id NOT IN (SELECT max(id) FROM vw_knowledge WHERE type = 'context' GROUP BY session_key)))''', (edge.now() - days * 86400000,))
+    # 超過 days 天的給過紀錄、整理的開始、延長、結束、沒寫成的那幾塊刪掉（Claude Code 的對話檔預設也只留這麼久）；
+    # 寫成的那幾塊（蓋到哪幾列）、每段對話的資料夾、每段對話最後一列 context（記對話檔在哪）留著：舊對話再打開時，只整理還沒寫成的地方。
+    # 程式算的切好的詞，不是現在那一版的（知識改寫過、刪掉了）也刪掉
+    connection.execute('''DELETE FROM knowledge WHERE created_at < ? AND (type IN ('given', 'start', 'renew', 'end')
+        OR (type = 'piece' AND outcome IN ('refused', 'failed'))
+        OR (type = 'context' AND id NOT IN (SELECT max(id) FROM knowledge WHERE type = 'context' GROUP BY session_key)))''', (edge.now() - days * 86400000,))
+    connection.execute('''DELETE FROM knowledge WHERE type = 'terms' AND item_id IN (SELECT k.id FROM knowledge k WHERE k.type IN ('fact', 'decision', 'preference')
+        AND k.version < (SELECT max(x.version) FROM knowledge x WHERE x.type IN ('fact', 'decision', 'preference', 'removed') AND coalesce(x.item_id, x.id) = coalesce(k.item_id, k.id)))''')
 
-# ---- 整理紀錄：一段對話一塊一塊整理，寫成的每一塊記它蓋到的列 ----
-def _attempt(connection, session, start):
-    # 這段對話從 start 開始的下一次是第幾次（用最大的加 1，不用數幾筆：清過舊紀錄後，數出來的會跟還在的撞號）
-    return connection.execute("SELECT coalesce(max(attempt), 0) + 1 FROM vw_knowledge WHERE type = 'job' AND session_key = ? AND start_line = ?", (session, start)).fetchone()[0]
+# ---- 整理紀錄：一段對話一次一次整理，每一次有開始、延長、整理完的每一塊、結束 ----
+def _attempt(connection, session):
+    # 這段對話的下一次是第幾次（用最大的加 1，不用數幾筆：清過舊紀錄後，數出來的會跟還在的撞號）
+    return connection.execute("SELECT coalesce(max(attempt), 0) + 1 FROM vw_knowledge WHERE type IN ('start', 'piece') AND session_key = ?", (session,)).fetchone()[0]
 
 def add_job(connection, session, path, start, end):
-    # 搶這段對話從 start 到 end（不含）這一段；這段對話還有沒結束的整理，搶不到，回 0
+    # 開始整理這段對話從 start 到 end（不含）這一段；這段對話還有沒結束、沒過時限的整理，搶不到，回 0；搶到回這是第幾次
     at = edge.now()
-    cursor = connection.execute('''INSERT OR IGNORE INTO knowledge (type, session_key, path, start_line, end_line, attempt, deadline, created_at, updated_at)
-        VALUES ('job', ?, ?, ?, ?, ?, ?, ?, ?)''', (session, path, start, end, _attempt(connection, session, start), at + text.LIMITS['job_timeout_ms'], at, at))
-    return cursor.lastrowid * cursor.rowcount
+    attempt = _attempt(connection, session)
+    reason = edge.refused(lambda: connection.execute('''INSERT INTO knowledge (type, session_key, path, start_line, end_line, attempt, deadline, created_at, updated_at)
+        VALUES ('start', ?, ?, ?, ?, ?, ?, ?, ?)''', (session, path, start, end, attempt, at + text.LIMITS['job_timeout_ms'], at, at)))
+    return attempt * (reason == '')
 
-def add_piece(connection, session, path, start, end, outcome, reason):
-    # 一塊整理完的結果（不用搶，寫的時候就有結果）
+def renew(connection, session, attempt):
+    # 要問背景 AI 之前延長這次整理的時限（一段切成好幾塊時，每一塊都要問）；被別支接手了回被擋的原因，沒事回 ''
     at = edge.now()
-    connection.execute('''INSERT INTO knowledge (type, session_key, path, start_line, end_line, attempt, deadline, outcome, reason, created_at, updated_at)
-        VALUES ('job', ?, ?, ?, ?, ?, ?, ?, nullif(?, ''), ?, ?)''', (session, path, start, end, _attempt(connection, session, start), at, outcome, reason, at, at))
+    return edge.refused(lambda: connection.execute("INSERT INTO knowledge (type, session_key, attempt, deadline, created_at, updated_at) VALUES ('renew', ?, ?, ?, ?, ?)",
+                                                   (session, attempt, at + text.LIMITS['job_timeout_ms'], at, at)))
+
+def add_piece(connection, session, path, start, end, attempt, outcome, reason):
+    # 這次整理完的一塊和它的結果；被別支接手了回被擋的原因，沒事回 ''
+    at = edge.now()
+    return edge.refused(lambda: connection.execute('''INSERT INTO knowledge (type, session_key, path, start_line, end_line, attempt, outcome, reason, created_at, updated_at)
+        VALUES ('piece', ?, ?, ?, ?, ?, ?, nullif(?, ''), ?, ?)''', (session, path, start, end, attempt, outcome, reason, at, at)))
+
+def end_job(connection, session, attempt):
+    # 這次整理結束；被別支接手了回被擋的原因，沒事回 ''
+    at = edge.now()
+    return edge.refused(lambda: connection.execute("INSERT INTO knowledge (type, session_key, attempt, created_at, updated_at) VALUES ('end', ?, ?, ?, ?)",
+                                                   (session, attempt, at, at)))
 
 def unplaced(connection, session):
-    # 從舊版搬來、還沒對上對話檔列數的整理紀錄：{那一輪的編號: 紀錄的編號}
-    return dict(connection.execute("SELECT prompt_id, id FROM vw_knowledge WHERE type = 'job' AND prompt_id IS NOT NULL AND session_key = ?", (session,)).fetchall())
+    # 從舊版搬來、還沒對上對話檔列數的整理：{那一輪的編號: 紀錄的編號}
+    return dict(connection.execute("SELECT prompt_id, id FROM vw_knowledge WHERE type = 'piece' AND unplaced AND session_key = ?", (session,)).fetchall())
 
-def place(connection, job_id, path, start, end):
-    # 舊版整理完的那一輪對上對話檔的列數：之後它就跟新版寫成的一塊一樣，蓋到那幾列
-    connection.execute("UPDATE knowledge SET path = ?, start_line = ?, end_line = ?, prompt_id = NULL, updated_at = ? WHERE type = 'job' AND id = ? AND prompt_id IS NOT NULL",
-                       (path, start, end, edge.now(), job_id))
+def place(connection, session, path, prompt, start, end):
+    # 舊版整理完的那一輪對上對話檔的列數：記一塊寫成的，之後它就跟新版寫成的一塊一樣，蓋到那幾列
+    at = edge.now()
+    connection.execute('''INSERT INTO knowledge (type, session_key, path, start_line, end_line, prompt_id, outcome, created_at, updated_at)
+        VALUES ('piece', ?, ?, ?, ?, ?, 'done', ?, ?)''', (session, path, start, end, prompt, at, at))
 
 def running(connection, session):
-    # 這段對話還沒有結果的那一列整理紀錄（沒有就是空的）
-    return rows(connection.execute("SELECT * FROM vw_knowledge WHERE type = 'job' AND outcome IS NULL AND session_key = ?", (session,)))
+    # 這段對話還沒結束的整理（沒有就是空的）；每一列的 stuck 是過了時限沒有
+    return rows(connection.execute("SELECT * FROM vw_knowledge WHERE type = 'start' AND NOT ended AND session_key = ?", (session,)))
 
 def covered(connection, session):
     # 這段對話寫成的每一塊蓋到的列：[(開始, 結束)]，照開始排
@@ -192,79 +234,9 @@ def known_sessions(connection):
     return [tuple(row) for row in connection.execute('''SELECT session_key, path FROM vw_knowledge WHERE type = 'context' AND path IS NOT NULL
         GROUP BY session_key ORDER BY max(id) DESC''')]
 
-def stuck(connection):
-    # 過了時限還沒有結果的整理
-    return rows(connection.execute("SELECT * FROM vw_knowledge WHERE type = 'job' AND stuck ORDER BY id"))
-
-def finish(connection, job_id, outcome, reason, end):
-    # 結束一次整理：reason 是沒寫進去的項目和原因（空字串存成 NULL）；end 是這一塊整理到第幾列（不含）。
-    # 只改還沒有結果的：過了時限被別支寫成失敗、讓出去的，原本那支不能再蓋回去；回有沒有改到
-    return connection.execute("UPDATE knowledge SET outcome = ?, reason = nullif(?, ''), end_line = ?, updated_at = ? WHERE type = 'job' AND id = ? AND outcome IS NULL",
-                              (outcome, reason, end, edge.now(), job_id)).rowcount
-
-def renew(connection, job_id):
-    # 要問背景 AI 之前延長這次整理的時限（一段切成好幾塊時，每一塊都要問）；回有沒有改到（被別支讓出去了就是 0）
-    return connection.execute("UPDATE knowledge SET deadline = ? WHERE type = 'job' AND id = ? AND outcome IS NULL",
-                              (edge.now() + text.LIMITS['job_timeout_ms'], job_id)).rowcount
-
-# ---- 寫知識（op 已經在入口整理過：名稱正規化、沒給的欄是 None；每一句都可能被資料庫限制擋下，由呼叫的一方包在 edge.refused 裡）----
-def insert_item(connection, op):
-    at = edge.now()
-    return connection.execute('''INSERT INTO knowledge (type, subject, aspect, content, reason, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)''',
-                              (op['type'], op['subject'], op['aspect'], op['content'], op['reason'], at, at)).lastrowid
-
-def update_item(connection, op):
-    # 改寫：沒給的欄（None）維持原樣；版本不對（別的對話先改了）回 0 列
-    return connection.execute('''UPDATE knowledge SET type = coalesce(?, type), subject = coalesce(?, subject), aspect = coalesce(?, aspect),
-        content = coalesce(?, content), reason = coalesce(?, reason), version = version + 1, updated_at = ?
-        WHERE id = ? AND version = ? AND type IN (SELECT value FROM json_each(?))''',
-        (op['type'], op['subject'], op['aspect'], op['content'], op['reason'], edge.now(), op['id'], op['version'], KIND_LIST)).rowcount
-
-def delete_item(connection, item_id, version):
-    # 刪一條；版本不對回 0 列；還被別條用到時被外鍵擋下
-    return connection.execute('DELETE FROM knowledge WHERE id = ? AND version = ? AND type IN (SELECT value FROM json_each(?))', (item_id, version, KIND_LIST)).rowcount
-
-def set_uses(connection, item_id, targets):
-    # 這條用到的整份換成 targets
-    at = edge.now()
-    connection.execute("DELETE FROM knowledge WHERE type = 'uses' AND item_id = ?", (item_id,))
-    connection.executemany("INSERT INTO knowledge (type, item_id, target_id, created_at, updated_at) VALUES ('uses', ?, ?, ?, ?)",
-                           [(item_id, target, at, at) for target in dict.fromkeys(targets)])
-
-def set_files(connection, item_id, paths):
-    # 這條綁的檔案整份換成 paths
-    at = edge.now()
-    connection.execute("DELETE FROM knowledge WHERE type = 'file' AND item_id = ?", (item_id,))
-    connection.executemany("INSERT OR IGNORE INTO knowledge (type, item_id, path, created_at, updated_at) VALUES ('file', ?, ?, ?, ?)",
-                           [(item_id, path, at, at) for path in dict.fromkeys(paths)])
-
-# ---- 找知識用的：東西的叫法、關鍵詞、說法、切好的詞 ----
-def add_names(connection, subject, aliases):
-    # 這個東西多了這些叫法（已經有的不重複）
-    at = edge.now()
-    connection.executemany("INSERT OR IGNORE INTO knowledge (type, subject, content, created_at, updated_at) VALUES ('name', ?, ?, ?, ?)",
-                           [(subject, alias, at, at) for alias in dict.fromkeys(filter(None, map(name, aliases)))])
-
-def set_cues(connection, item_id, kind, cues):
-    # 這條知識的關鍵詞（keyword）或說法（say）整份換成 cues；切好的詞跟著作廢
-    connection.execute('DELETE FROM knowledge WHERE type = ? AND item_id = ?', (kind, item_id))
-    add_cues(connection, item_id, kind, cues)
-
-def add_cues(connection, item_id, kind, cues):
-    # 這條知識多了這些關鍵詞或說法（已經有的不重複）；切好的詞跟著作廢
-    at = edge.now()
-    connection.executemany('INSERT OR IGNORE INTO knowledge (type, item_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
-                           [(kind, item_id, cue, at, at) for cue in dict.fromkeys(filter(None, map(str.strip, cues)))])
-    connection.execute("DELETE FROM knowledge WHERE type = 'terms' AND item_id = ?", (item_id,))
-
-def aliases(connection):
-    # 每個東西的叫法：[(叫法, 東西)]，東西本身的名稱也算一個叫法
-    named = connection.execute("SELECT content, subject FROM vw_knowledge WHERE type = 'name'").fetchall()
-    subjects = connection.execute('SELECT DISTINCT subject, subject FROM vw_knowledge WHERE type IN (SELECT value FROM json_each(?))', (KIND_LIST,)).fetchall()
-    return [tuple(row) for row in [*named, *subjects]]
-
-def keywords(connection):
-    return [row[0] for row in connection.execute("SELECT DISTINCT content FROM vw_knowledge WHERE type = 'keyword'")]
+# ---- 寫知識：每次寫一版（新增是第 1 版，改寫是看過的那一版加 1），連同這一版用到的、綁的檔、關鍵詞、說法；刪除寫一列 removed。
+# op 已經在入口整理過：名稱正規化、沒給的欄是 None；每一句都可能被資料庫限制擋下，由呼叫的一方包在 edge.refused 裡 ----
+FIELDS = ('type', 'subject', 'aspect', 'content', 'reason')
 
 def cues(connection, ids):
     # 這些知識的關鍵詞和說法：{編號: [字, …]}
@@ -273,26 +245,98 @@ def cues(connection, ids):
         found.setdefault(item_id, []).append(content)
     return found
 
+def _kept(connection, base, kind):
+    # 改寫時沒給的那一份，照現在那一版帶過來
+    found = {'uses': lambda: json.loads(base['uses_ids']), 'file': lambda: json.loads(base['paths']),
+             'keyword': lambda: [content for (content,) in connection.execute("SELECT content FROM vw_knowledge WHERE type = 'keyword' AND item_id = ? ORDER BY id", (base['id'],))],
+             'say': lambda: [content for (content,) in connection.execute("SELECT content FROM vw_knowledge WHERE type = 'say' AND item_id = ? ORDER BY id", (base['id'],))]}
+    return found[kind]()
+
+# 判斷：一份掛在這一版上的有沒有給 → 照給的、或照現在那一版（新增時沒有現在那一版，就是空的）
+def _part(connection, base, kind, given):
+    return {(True, True): lambda: given, (True, False): lambda: given, (False, True): lambda: _kept(connection, base, kind), (False, False): lambda: []}[(given is not None, bool(base))]()
+
+def write(connection, op, base, uses=None, files=None, keywords=None, says=None):
+    # 寫一版：base 是現在那一版（vw_knowledge 的一列；新增是 None）。回那一條的編號
+    at = edge.now()
+    who = _who(connection)
+    now = next(filter(None, [base]), {})
+    values = {key: next(filter(lambda value: value is not None, [op.get(key), now.get(key)]), None) for key in FIELDS}
+    # 掛的東西先照現在那一版算好（寫進新的一版之後，現在那一版就變成新的了）
+    parts = {'uses': uses, 'file': files, 'keyword': keywords, 'say': says}
+    found = {kind: list(dict.fromkeys(_part(connection, base, kind, given))) for kind, given in parts.items()}
+    row = connection.execute('''INSERT INTO knowledge (type, subject, aspect, content, reason, version, item_id, session_key, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''', (*(values[key] for key in FIELDS), op['version'] * bool(base) + 1, now.get('id'), who, at, at)).lastrowid
+    connection.executemany("INSERT INTO knowledge (type, item_id, target_id, created_at, updated_at) VALUES ('uses', ?, ?, ?, ?)", [(row, target, at, at) for target in found['uses']])
+    connection.executemany("INSERT INTO knowledge (type, item_id, path, created_at, updated_at) VALUES ('file', ?, ?, ?, ?)", [(row, path, at, at) for path in found['file']])
+    connection.executemany('INSERT INTO knowledge (type, item_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+                           [(kind, row, cue, at, at) for kind in ('keyword', 'say') for cue in filter(None, map(str.strip, found[kind]))])
+    return next(filter(None, [now.get('id'), row]))
+
+def insert_item(connection, op):
+    return write(connection, op, None)
+
+def update_item(connection, op, **parts):
+    # 改寫：沒給的欄（None）、沒給的那一份掛的東西維持原樣；看過的版本不是現在的（別的對話先改了）被擋下
+    found = items(connection, [op['id']])
+    # 判斷：這條現在還看得到嗎（不是這個專案的、刪掉的、不是知識的都看不到）→ 寫新的一版、或當成版本對不上擋下
+    return {True: lambda: write(connection, op, found[0], **parts), False: lambda: edge.blocked('version')}[bool(found)]()
+
+def delete_item(connection, item_id, version):
+    # 刪一條：寫一列 removed（第幾版是看過的那一版加 1）；版本不對、還被別條用到時被擋下
+    at = edge.now()
+    connection.execute("INSERT INTO knowledge (type, item_id, version, session_key, created_at, updated_at) VALUES ('removed', ?, ?, ?, ?, ?)",
+                       (item_id, version + 1, _who(connection), at, at))
+
+def _again(connection, item_id, **parts):
+    # 同一條再寫一版，只換掉給的那一份
+    base = items(connection, [item_id])[0]
+    return write(connection, {'version': base['version']}, base, **parts)
+
+def set_uses(connection, item_id, targets):
+    return _again(connection, item_id, uses=targets)
+
+def set_files(connection, item_id, paths):
+    return _again(connection, item_id, files=paths)
+
+def set_cues(connection, item_id, kind, found):
+    return _again(connection, item_id, **{{'keyword': 'keywords', 'say': 'says'}[kind]: found})
+
+# ---- 找知識用的：東西的叫法、關鍵詞、切好的詞 ----
+def add_names(connection, subject, aliases):
+    # 這個東西多了這些叫法（這段對話已經寫過的不重複）
+    at = edge.now()
+    connection.executemany("INSERT OR IGNORE INTO knowledge (type, subject, content, session_key, created_at, updated_at) VALUES ('name', ?, ?, ?, ?, ?)",
+                           [(subject, alias, _who(connection), at, at) for alias in dict.fromkeys(filter(None, map(name, aliases)))])
+
+def aliases(connection):
+    # 每個東西的叫法：[(叫法, 東西)]，東西本身的名稱也算一個叫法
+    named = connection.execute("SELECT DISTINCT content, subject FROM vw_knowledge WHERE type = 'name'").fetchall()
+    subjects = connection.execute('SELECT DISTINCT subject, subject FROM vw_knowledge WHERE type IN (SELECT value FROM json_each(?))', (KIND_LIST,)).fetchall()
+    return [tuple(row) for row in [*named, *subjects]]
+
+def keywords(connection):
+    return [row[0] for row in connection.execute("SELECT DISTINCT content FROM vw_knowledge WHERE type = 'keyword'")]
+
 def to_cut(connection, stamp):
     # 要切詞的知識：還沒切過的、內容改了的（版本不一樣）、詞表變了的（指紋不一樣）
-    return rows(connection.execute('''SELECT k.id, k.aspect, k.content, k.version FROM vw_knowledge k WHERE k.type IN (SELECT value FROM json_each(?))
-        AND NOT EXISTS (SELECT 1 FROM vw_knowledge t WHERE t.type = 'terms' AND t.item_id = k.id AND t.version = k.version AND t.reason = ?) ORDER BY k.id''', (KIND_LIST, stamp)))
+    return rows(connection.execute('''SELECT k.id, k.row_id, k.aspect, k.content, k.version FROM vw_knowledge k WHERE k.type IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM knowledge t WHERE t.type = 'terms' AND t.item_id = k.row_id AND t.reason = ?) ORDER BY k.id''', (KIND_LIST, stamp)))
 
 def never_cut(connection):
-    # 一次都還沒切過的知識（剛寫進來、或關鍵詞說法剛換掉）
-    return rows(connection.execute('''SELECT k.id, k.aspect, k.content, k.version FROM vw_knowledge k WHERE k.type IN (SELECT value FROM json_each(?))
-        AND NOT EXISTS (SELECT 1 FROM vw_knowledge t WHERE t.type = 'terms' AND t.item_id = k.id) ORDER BY k.id''', (KIND_LIST,)))
+    # 一次都還沒切過的知識（剛寫進來的一版）
+    return rows(connection.execute('''SELECT k.id, k.row_id, k.aspect, k.content, k.version FROM vw_knowledge k WHERE k.type IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM knowledge t WHERE t.type = 'terms' AND t.item_id = k.row_id) ORDER BY k.id''', (KIND_LIST,)))
 
-def set_terms(connection, item_id, version, stamp, terms):
-    # 這條知識切好的詞整份換掉：一個詞一列；一個詞都沒有就存一列空的，表示切過了。
-    # 刪舊的和寫新的在同一個交易裡：背景工作和你送出的一句話同時切同一條時，後到的要等先到的寫完才開始，兩邊的詞不會疊在一起
-    # （連線是每一句自己寫進去的模式，不包起來的話，兩支會各刪一次再各寫一次，第二支寫的時候撞到唯一索引，那一句就拿不到知識）
+def set_terms(connection, row_id, version, stamp, terms):
+    # 一版切好的詞整份換掉（切好的詞是程式算的，不是發生過的事，可以換）：一個詞一列；一個詞都沒有就存一列空的，表示切過了。
+    # 刪舊的和寫新的在同一個交易裡：背景工作和你送出的一句話同時切同一版時，後到的要等先到的寫完才開始，兩邊的詞不會疊在一起
     at = edge.now()
     words = [*sorted(set(terms)), *[''][:int(not terms)]]
     connection.execute('BEGIN IMMEDIATE')
-    connection.execute("DELETE FROM knowledge WHERE type = 'terms' AND item_id = ?", (item_id,))
+    connection.execute("DELETE FROM knowledge WHERE type = 'terms' AND item_id = ?", (row_id,))
     connection.executemany("INSERT INTO knowledge (type, item_id, version, reason, content, created_at, updated_at) VALUES ('terms', ?, ?, ?, ?, ?, ?)",
-                           [(item_id, version, stamp, word, at, at) for word in words])
+                           [(row_id, version, stamp, word, at, at) for word in words])
     connection.execute('COMMIT')
 
 def holders(connection, words):

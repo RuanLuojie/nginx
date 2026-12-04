@@ -29,7 +29,10 @@ events = [{'hook_event_name': 'SessionStart', 'session_id': 'm', 'source': 'star
           {'hook_event_name': 'PreToolUse', 'session_id': 'm', 'tool_name': 'Write', 'tool_input': {'file_path': os.environ['CLAUDE_PLUGIN_DATA'] + '/style/a/x.md'}},
           {'hook_event_name': 'PostToolUse', 'session_id': 'm', 'tool_name': 'Write', 'tool_input': {'file_path': os.environ['CLAUDE_PLUGIN_DATA'] + '/style/a/x.md'}},
           {'hook_event_name': 'PostToolUse', 'session_id': 'm', 'tool_name': 'Write', 'tool_input': {'file_path': 'docs/PLAN.md'}},
-          {'hook_event_name': 'PostToolUseFailure', 'session_id': 'm', 'tool_name': 'Bash'}, {'hook_event_name': 'SessionEnd', 'session_id': 'm'}]
+          {'hook_event_name': 'PreToolUse', 'session_id': 'm', 'tool_name': 'Write', 'cwd': os.environ['CLAUDE_PLUGIN_DATA'], 'tool_input': {'file_path': os.environ['CLAUDE_PLUGIN_DATA'] + '/a.py'}},
+          {'hook_event_name': 'Stop', 'session_id': 'm', 'cwd': os.environ['CLAUDE_PLUGIN_DATA'], 'transcript_path': '', 'last_assistant_message': 'x'},
+          {'hook_event_name': 'Stop', 'session_id': 'm', 'cwd': os.environ['CLAUDE_PLUGIN_DATA'], 'transcript_path': '', 'last_assistant_message': 'x'},
+          {'hook_event_name': 'SessionEnd', 'session_id': 'm'}]
 real = sys.stdout
 for part in ['0', '1', '2', '3']:
     for event in events:

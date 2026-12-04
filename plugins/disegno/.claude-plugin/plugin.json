@@ -2,7 +2,7 @@
   "name": "disegno",
   "displayName": "disegno",
   "version": "0.1.0",
-  "description": "disegno：做畫面、修畫面時照同一套觀念和範本做，做出來不像 AI 做的。開對話時只交一段很短的指路，Claude 做畫面前才去讀 rules/ 的規則和 library.html 的範本，不做畫面的對話不多佔份量。不花額度。",
+  "description": "disegno：做畫面、修畫面時照同一套範本做，做出來不像 AI 做的。不花額度。",
   "author": {
     "name": "RuanLuojie",
     "url": "https://github.com/RuanLuojie"
