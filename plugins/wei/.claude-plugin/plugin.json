@@ -1,7 +1,7 @@
 {
   "name": "wei",
   "displayName": "wei（唯、為、way）",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "wei：讓 Claude 照作者的思維做事；每次回覆你之前，讓沒看過對話的子 AI 站在不同的人的位置挑問題（對撞）。會花額度（每一句話至少開一個子 AI，用 Sonnet 5.5）。",
   "author": {
     "name": "RuanLuojie",

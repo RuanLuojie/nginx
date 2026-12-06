@@ -117,9 +117,10 @@ class SessionStart(unittest.TestCase):
         self.assertEqual(run({'hook_event_name': 'SessionStart', 'source': 'startup'}), run({'hook_event_name': 'SessionStart', 'source': 'startup'}, '0'))
 
     def test_runs_again_when_nothing_is_left(self):
-        run({'hook_event_name': 'SessionStart', 'source': 'startup'})
+        # 壓縮對話後第 0 份照樣整份再交一次
+        first = context(run({'hook_event_name': 'SessionStart', 'source': 'startup'}))
         output = run({'hook_event_name': 'SessionStart', 'source': 'compact'})
-        self.assertIn('劃線', context(output))
+        self.assertEqual(context(output), first)
 
     def test_stays_under_the_context_limit(self):
         # Claude Code 每個 hook 的 additionalContext 最多 10,000 字，超過只給路徑和預覽；hooks.json 開幾個 hook，就最多分幾份
@@ -147,9 +148,9 @@ def load_hook():
 
 
 class Collide(unittest.TestCase):
-    # 父 AI 寫好草稿：程式寫材料、自己開子 AI 撞完、刪掉草稿、把結果交回；還沒撞過就要結束回覆，擋下要它先寫草稿，同一句話最多擋 3 次
+    # 父 AI 寫好草稿：程式寫材料、自己開子 AI 撞完、刪掉草稿、把結果交回；結束回覆時定稿要是最後一次撞過的草稿，還沒撞過、對不上就擋，擋到對得上為止
     def setUp(self):
-        for name in ('turns_dir', 'materials_dir', 'results_dir', 'drafts_dir', 'runs_dir'):
+        for name in ('turns_dir', 'materials_dir', 'results_dir', 'drafts_dir', 'runs_dir', 'plans_dir'):
             shutil.rmtree(DATA / TEXT[name], ignore_errors=True)
         FAKE_LOG.unlink(missing_ok=True)
         self.project = WORK / 'project'
@@ -173,28 +174,116 @@ class Collide(unittest.TestCase):
     def log(self, *entries):
         self.transcript.write_text('\n'.join(json.dumps(entry, ensure_ascii=False) for entry in entries) + '\n', encoding='utf-8')
 
-    def stop(self, session):
-        return run({'hook_event_name': 'Stop', 'session_id': session, 'last_assistant_message': '回覆', 'transcript_path': str(self.transcript), 'cwd': str(self.project), 'stop_hook_active': False})
+    def stop(self, session, final='我改好了登入'):
+        return run({'hook_event_name': 'Stop', 'session_id': session, 'last_assistant_message': final, 'transcript_path': str(self.transcript), 'cwd': str(self.project), 'stop_hook_active': True})
 
-    def written(self, session, path, text, **extra):
+    def written(self, session, path, text, tool='Write', **extra):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
-        return run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'session_id': session, 'cwd': str(self.project), 'transcript_path': str(self.transcript),
+        return run({'hook_event_name': 'PostToolUse', 'tool_name': tool, 'session_id': session, 'cwd': str(self.project), 'transcript_path': str(self.transcript),
                     'tool_input': {'file_path': str(path), 'content': text}}, **extra)
 
     def draft(self, session, text='我改好了登入', **extra):
         return self.written(session, self.draft_path(session), text, **extra)
 
-    def test_stop_without_a_draft_blocks_then_gives_up(self):
+    def test_stop_without_a_draft_blocks_every_time(self):
         say('C1', '討論一下')
-        for _ in range(TEXT['block_limit']):
+        for _ in range(5):
             output = self.stop('C1')
             self.assertEqual(output['decision'], 'block')
-            self.assertIn(str(self.draft_path('C1')), output['reason'])
+            self.assertEqual(output['reason'], TEXT['stop_draft'].replace('{{draft}}', str(self.draft_path('C1'))))
+        # 下一句話撞過的草稿要重新撞
+        self.draft('C1')
         self.assertEqual(self.stop('C1'), {})
-        # 下一句話重新算
         say('C1', '再一句')
         self.assertEqual(self.stop('C1')['decision'], 'block')
+
+    def test_final_must_be_the_last_collided_draft(self):
+        say('C14', '問題')
+        self.draft('C14', '第一版\n')
+        self.draft('C14', '  第二版  ')
+        # 定稿跟最後一次撞過的草稿比，前後的空白不算
+        self.assertEqual(self.stop('C14', '\n第二版\n'), {})
+        for final in ('第一版', '第二版加了一句', ''):
+            output = self.stop('C14', final)
+            self.assertEqual(output['reason'], TEXT['stop_mismatch'].replace('{{draft}}', str(self.draft_path('C14'))), final)
+
+    def test_final_from_the_transcript(self):
+        # 結束事件沒給最後一段字，就從對話紀錄取最後一次用工具之後打的字
+        say('C15', '問題')
+        self.draft('C15', '定稿')
+        self.log({'type': 'assistant', 'timestamp': TS, 'message': {'content': [{'type': 'text', 'text': '先看一下'}, {'type': 'tool_use', 'name': 'Read', 'input': {}}]}},
+                 {'type': 'user', 'timestamp': TS, 'message': {'content': [{'type': 'tool_result', 'content': 'x'}]}},
+                 {'type': 'assistant', 'timestamp': TS, 'message': {'content': [{'type': 'text', 'text': '定稿'}]}})
+        event = {'hook_event_name': 'Stop', 'session_id': 'C15', 'transcript_path': str(self.transcript)}
+        self.assertEqual(run(event), {})
+        self.log({'type': 'assistant', 'timestamp': TS, 'message': {'content': [{'type': 'text', 'text': '別的字'}]}})
+        self.assertEqual(run(event)['decision'], 'block')
+
+    def test_without_a_record_does_not_block(self):
+        # 沒記到使用者這一句話，沒有東西可以比
+        self.assertEqual(self.stop('C16', '隨便'), {})
+
+    def test_material_has_every_sentence_and_rule(self):
+        say('C17', '第三句')
+        self.log({'type': 'user', 'timestamp': '2000-01-01T00:00:00', 'message': {'content': '第一句'}},
+                 {'type': 'user', 'isMeta': True, 'message': {'content': 'Stop hook feedback:\nwei：擋下'}},
+                 {'type': 'user', 'isCompactSummary': True, 'message': {'content': '對話摘要'}},
+                 {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'content': '工具結果'}]}},
+                 {'type': 'user', 'message': {'content': [{'type': 'text', 'text': '第二句 {{prompt}}'}, {'type': 'text', 'text': '<system-reminder>提醒</system-reminder>'}]}},
+                 {'type': 'user', 'message': {'content': '<task-notification>\n<task-id>a1</task-id>\n</task-notification>'}},
+                 {'type': 'user', 'message': {'content': '第三句'}})
+        self.draft('C17')
+        material = self.material('C17').read_text(encoding='utf-8')
+        sentences = material.split('## 使用者在這段對話打的每一句')[1].split('## 這句話之後改過的檔')[0]
+        self.assertIn('第一句' + TEXT['sentence_sep'] + '第二句 {{prompt}}' + TEXT['sentence_sep'] + '第三句', sentences)
+        for text in ('擋下', '對話摘要', '工具結果', '提醒', 'task-id'):
+            self.assertNotIn(text, sentences)
+        for path in (ROOT / TEXT['rules_dir']).glob('*.md'):
+            self.assertIn('- ' + str(path), material)
+        self.assertIn(TEXT['no_style'], material)
+        # 有對話用的風格，附那個風格的資料夾
+        style = DATA / TEXT['style_dir'] / '聊天'
+        style.mkdir(parents=True, exist_ok=True)
+        (style / TEXT['style_conversation_mark']).write_text('', encoding='utf-8')
+        self.addCleanup(shutil.rmtree, style, True)
+        self.draft('C17')
+        self.assertIn('- ' + str(style), self.material('C17').read_text(encoding='utf-8'))
+
+    def plan_result(self, session, path):
+        hook = load_hook()
+        name = session + TEXT['plan_tag'] + hook['hashlib'].sha1(hook['key_of'](path).encode('utf-8')).hexdigest()[:12] + '.md'
+        return DATA / TEXT['materials_dir'] / name, DATA / TEXT['results_dir'] / name
+
+    def test_saved_plan_is_collided(self):
+        # 存好 PLAN.md（Write、Edit 都算，檔名不分大小寫）就撞那一份；每一份 PLAN 的材料、結果各自一個檔；不算回覆撞過
+        say('C18', '幫我加登入')
+        plan = self.project / 'src' / 'Plan.md'
+        other = self.project / 'PLAN.md'
+        for path, tool in ((plan, 'Edit'), (other, 'Write')):
+            output = self.written('C18', path, '登入：讓帳號進站台\n- 錯三次鎖十分鐘', tool=tool, FAKE_ROLES='使用者｜登入｜第 1 行')
+            material, result = self.plan_result('C18', path)
+            self.assertEqual(context(output), TEXT['result_ready'].replace('{{result}}', str(result)))
+            given = result.read_text(encoding='utf-8')
+            self.assertTrue(given.startswith(TEXT['plan_done'].replace('{{plan}}', str(path))))
+            self.assertIn('## 角色：使用者', given)
+            text = material.read_text(encoding='utf-8')
+            for part in (str(path), '幫我加登入', '* 角色的子 AI：', str(DATA / TEXT['roles_file'])):
+                self.assertIn(part, text)
+            self.assertNotIn('{{', text)
+        self.assertTrue(self.plan_result('C18', plan)[1].exists())
+        self.assertEqual(self.stop('C18')['decision'], 'block')
+        # wei 自己資料夾裡的 PLAN.md 不撞
+        self.assertEqual(self.written('C18', DATA / 'PLAN.md', 'x'), {})
+
+    def test_failed_sub_ai_is_told_to_the_user(self):
+        say('C19', '問題')
+        output = self.draft('C19', FAKE_FAIL='1')
+        self.assertIn(TEXT['failed_notice'].split('{{')[0] + '1 ', output['systemMessage'])
+        self.assertIn(TEXT['finder_label'] + '：', output['systemMessage'])
+        self.assertIn('壞掉了', output['systemMessage'])
+        # 撞成的沒有這則訊息
+        self.assertNotIn('systemMessage', self.draft('C19'))
 
     def test_draft_is_collided_and_removed(self):
         say('C2', '幫我把登入改成錯三次鎖十分鐘')
@@ -228,7 +317,7 @@ class Collide(unittest.TestCase):
             self.assertEqual(args[args.index('--allowedTools') + 1], 'Read,Grep,Glob,WebFetch')
             self.assertIn('--no-session-persistence', args)
             self.assertEqual(pathlib.Path(call['cwd']).resolve(), DATA.resolve())
-        # 撞過了，結束回覆就放行
+        # 撞過了，定稿是撞過的草稿就放行
         self.assertEqual(self.stop('C2'), {})
 
     def test_zero_roles_opens_only_the_finder(self):
@@ -237,12 +326,13 @@ class Collide(unittest.TestCase):
         self.assertEqual([call['kind'] for call in calls()], ['finder'])
         self.assertIn('零個', given)
         self.assertNotIn('是一個工具', given)
-        self.assertEqual(self.stop('C3'), {})
+        self.assertEqual(self.stop('C3', '是一個工具'), {})
 
     def test_failed_sub_ai_is_reported(self):
+        # 撞不成也照樣跟草稿比，不一直擋
         say('C4', '問題')
         given = self.got('C4', self.draft('C4', FAKE_FAIL='1'))
-        self.assertIn(TEXT['no_answer'].split('（')[0], given)
+        self.assertIn(TEXT['no_answer_head'], given)
         self.assertIn(str(FAKE_BIN / 'claude'), given)
         self.assertIn('壞掉了', given)
         self.assertEqual(self.stop('C4'), {})
@@ -265,7 +355,8 @@ class Collide(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertTrue(given.startswith(TEXT['run_done']))
         self.assertIn('## 角色：讀者', given)
-        self.assertEqual(self.stop('C6'), {})
+        # 撞 /wei:run 不算這一句話的回覆撞過
+        self.assertEqual(self.stop('C6')['decision'], 'block')
 
     def test_single_missing_role(self):
         # 補撞一個漏掉的角色：不開找角色的子 AI
@@ -318,8 +409,12 @@ class Collide(unittest.TestCase):
     def test_session_end_forgets(self):
         say('C13', '問題')
         self.draft('C13')
+        plan = self.project / 'PLAN.md'
+        self.written('C13', plan, '功能：目的')
         self.draft_path('C13').write_text('沒撞到的草稿', encoding='utf-8')
         run({'hook_event_name': 'SessionEnd', 'session_id': 'C13'})
+        for path in self.plan_result('C13', plan) + (DATA / TEXT['plans_dir'] / 'C13.json',):
+            self.assertFalse(path.exists(), path)
         self.assertFalse(self.material('C13').exists())
         self.assertFalse((DATA / TEXT['results_dir'] / 'C13.md').exists())
         self.assertFalse(self.draft_path('C13').exists())
@@ -356,7 +451,7 @@ class RunningClaude(unittest.TestCase):
 
 
 class PlanFirst(unittest.TestCase):
-    # 這句話還沒寫 PLAN，就不讓父 AI 用 Write、Edit 改對話資料夾底下的檔
+    # 這句話還沒寫 PLAN、或改過的 PLAN 沒撞過，就不讓父 AI、子代理用 Write、Edit 改對話資料夾底下的檔
     def setUp(self):
         self.project = WORK / 'plan-project'
         shutil.rmtree(self.project, ignore_errors=True)
@@ -368,14 +463,54 @@ class PlanFirst(unittest.TestCase):
     def denied(self, output):
         return output.get('hookSpecificOutput', {}).get('permissionDecisionReason') == TEXT['plan_first_denied']
 
+    def save(self, session, path, text):
+        # 父 AI 用 Write 存 PLAN：寫檔，PostToolUse 撞那一份（假的 claude 回零個）
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+        return run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'session_id': session, 'cwd': str(self.project), 'tool_input': {'file_path': str(path), 'content': text}})
+
     def test_needs_a_plan_this_sentence(self):
         say('P1', '幫我加一個功能')
         self.assertTrue(self.denied(self.write('P1', self.project / 'src' / 'app.py')))
-        # PLAN.md 本身可以寫
+        # PLAN.md 本身可以寫（檔名不分大小寫）
         self.assertEqual(self.write('P1', self.project / 'PLAN.md'), {})
-        (self.project / 'src').mkdir()
-        (self.project / 'src' / 'PLAN.md').write_text('功能：目的\n- 需求', encoding='utf-8')
+        self.assertEqual(self.write('P1', self.project / 'plan.md'), {})
+        plan = self.project / 'src' / 'PLAN.md'
+        self.save('P1', plan, '功能：目的\n- 需求')
         self.assertEqual(self.write('P1', self.project / 'src' / 'app.py'), {})
+        # 子代理照同一句話的紀錄判斷
+        self.assertEqual(self.write('P1', self.project / 'src' / 'app.py', agent_id='a1'), {})
+
+    def test_plan_changed_without_collision_blocks(self):
+        # 改過的 PLAN 現在的內容沒撞過（例：用終端機改的），擋下，叫它用 Write 存一次
+        say('P4', '幫我加一個功能')
+        plan = self.project / 'PLAN.md'
+        plan.write_text('功能：目的', encoding='utf-8')
+        output = self.write('P4', self.project / 'app.py')
+        self.assertEqual(output['hookSpecificOutput']['permissionDecisionReason'], TEXT['plan_unsaved'].replace('{{plans}}', '- ' + str(plan)))
+        self.save('P4', plan, '功能：目的')
+        self.assertEqual(self.write('P4', self.project / 'app.py'), {})
+        plan.write_text('功能：目的\n- 多一條', encoding='utf-8')
+        self.assertTrue(self.write('P4', self.project / 'app.py')['hookSpecificOutput']['permissionDecisionReason'].startswith(TEXT['plan_unsaved'].split('{{')[0]))
+
+    def test_sub_ai_is_blocked_too(self):
+        say('P5', '幫我加一個功能')
+        self.assertTrue(self.denied(self.write('P5', self.project / 'app.py', agent_id='a1')))
+        # 子代理不能存 PLAN，不管在哪個資料夾
+        for path in (self.project / 'PLAN.md', WORK / 'elsewhere' / 'Plan.md'):
+            output = self.write('P5', path, agent_id='a1')
+            self.assertEqual(output['hookSpecificOutput']['permissionDecisionReason'], TEXT['plan_by_agent'], path)
+
+    def test_saved_plan_is_found_in_a_big_folder(self):
+        # 資料夾大到走不完（walk_limit），撞過、之後又改過的 PLAN 照樣算改過
+        hook = load_hook()
+        plan = self.project / 'deep' / 'PLAN.md'
+        plan.parent.mkdir(parents=True)
+        plan.write_text('x', encoding='utf-8')
+        hook['TEXT']['walk_limit'] = 0
+        record = {hook['key_of'](plan): [str(plan), 'old']}
+        self.assertEqual(hook['changed_plans'](str(self.project), 0.0, record), [str(plan)])
+        self.assertEqual(hook['changed_plans'](str(self.project), 0.0, {}), [])
 
     def test_outside_the_project_and_without_a_sentence_are_free(self):
         say('P2', '問題')
