@@ -19,7 +19,8 @@
   * 表上有 `account_id` 欄（整數，排在 `created_at` 前面），存看得到這一列的帳號編號；空的是每個人都看得到的列（例：分類選單）
   * 表檔寫 `ALTER TABLE <表> ENABLE ROW LEVEL SECURITY;` 和 `CREATE POLICY see ON <表> USING (account_id IS NULL OR account_id = NULLIF(current_setting('app.account_id', true), '')::int);`；政策不寫 `FOR`，讀、寫、改、刪都照同一個條件
   * 程式每次開連線都執行 `SELECT set_config('app.account_id', <登入的人的編號>, false)`，連線池會重用連線，所以每次開都重寫；沒登入的（例：背景工作）寫空字串，只看得到 `account_id` 是空的列
-* 程式連線的帳號不能是表的擁有者或 superuser，因為它們會略過 Row-Level Security；表的擁有者另開一個帳號
+  * 某種角色（例：店長）要讀寫整張表的：角色存在帳號那一列；程式每次開連線，也執行 `SELECT set_config('app.role', <登入的人的角色>, false)`，沒登入的寫空字串；那張表多一條政策 `CREATE POLICY role ON <表> USING (current_setting('app.role', true) = '<角色>');`，那個角色讀、寫、改、刪整張表都照它，其他人照上一條；每個人都讀得到、只有那個角色寫得到的表（例：商品），see 那條改成 `CREATE POLICY see ON <表> FOR SELECT USING (true);`，寫、改、刪只照 role 那條
+* 程式連線的帳號不能是表的擁有者或 superuser，因為它們會略過 Row-Level Security；表的擁有者另開一個帳號；備份、還原整個庫（pg_dump、pg_restore）要讀寫每一列，用擁有者帳號
 * view 建成 `security_invoker`（`CREATE VIEW vw_<主題> WITH (security_invoker = true) AS …`），不然 view 照建立者的權限讀，限制一樣被略過；所以程式帳號要有底層表的讀取權限，列由 Row-Level Security 擋；寫入權限只給程式要寫的表，連同它呼叫的函式會寫到的表
 * 用別的主題的資料，讀它的 `vw_`，程式和函式都不直接查、寫它的表，因為它的表之後會改；要別的主題做事，呼叫它開出來的資料庫函式（例：資安呼叫 mail 的函式排一封信，mail 負責寄）；函式照呼叫的人的權限跑（不加 `SECURITY DEFINER`），Row-Level Security 一樣擋
 * 用別的產品（另一庫）的資料：在 `databases/<庫>/servers/` 建連到那一庫的入口，在 `databases/<庫>/schemas/<主題>/foreign_tables/` 建外部表

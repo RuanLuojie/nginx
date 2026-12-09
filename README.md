@@ -7,14 +7,14 @@
 | 外掛 | 做什麼 | 花額度嗎 |
 |---|---|---|
 | [ssot](plugins/ssot/README.md) | 記住你在對話裡定下的事，之後自動交給 Claude | 會 |
-| [wei](plugins/wei/README.md) | 照作者的思維做事，每次回覆你之前先對撞 | 會 |
+| [wei](plugins/wei/README.md) | 照作者的思維做事，每次回覆你之前先對撞 | 不會 |
 | [disegno](plugins/disegno/README.md) | 做畫面照同一套範本，做出來不像 AI 做的 | 不會 |
 
 ## 需要什麼
 
 - 裝好、登入的 Claude Code；在終端機輸入 `claude --version` 看得到版本
 - ssot、disegno：電腦上要有 Python 3；Windows 安裝 Python 時勾「Add python.exe to PATH」
-- wei：Claude 方案要能用 Sonnet 5.5；不用裝 Python，支援的系統見下表
+- wei：不用裝 Python，支援的系統見下表
 
 ### wei 支援的系統
 

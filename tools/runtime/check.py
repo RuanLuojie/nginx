@@ -35,7 +35,7 @@ def run(event, index, hook, sample, data, cwd, **extra):
     sample = json.loads(json.dumps(sample).replace('{data}', pathlib.Path(data).as_posix()))
     payload = {'hook_event_name': event, 'session_id': 'check', 'cwd': cwd, **sample}
     environment = {**os.environ, 'CLAUDE_PLUGIN_DATA': data, 'CLAUDE_PLUGIN_ROOT': str(plugin), **extra}
-    # 寫好草稿的 hook 會開子 AI：先把草稿檔放好
+    # 寫好草稿的 hook 會拿草稿寫材料：先把草稿檔放好
     draft = sample.get('tool_input', {}).get('file_path', '')
     if '/drafts/' in draft:
         pathlib.Path(draft).parent.mkdir(parents=True, exist_ok=True)
@@ -53,35 +53,10 @@ def run(event, index, hook, sample, data, cwd, **extra):
         problems.append(f'印出的不是 JSON：{text[:200]}')
     context = parsed.get('hookSpecificOutput', {}).get('additionalContext', '') if isinstance(parsed, dict) else ''
     problems += ['沒有交出 wei 的規則'] if (event, index) == ('SessionStart', 0) and not context.startswith('wei：') else []
-    # 寫好草稿：交給父 AI 的只說結果檔在哪，撞的結果寫在結果檔裡
-    result = pathlib.Path(data, 'results', 'check.md')
-    context = result.read_text(encoding='utf-8') if '/drafts/' in draft and str(result) in context and result.exists() else context
-    problems += ['寫好草稿沒有交回撞的結果'] if '/drafts/' in draft and '## 找角色的子 AI 交回的' not in context else []
+    # 寫好草稿：wei 不開子 AI，寫好材料檔，交給父 AI 的提醒寫著材料檔在哪
+    material = pathlib.Path(data, 'materials', 'check.md')
+    problems += ['寫好草稿沒有寫好材料、交回提醒'] if '/drafts/' in draft and not (str(material) in context and material.exists()) else []
     return [f'{label}｜{problem}' for problem in problems], context
-
-
-def finds_running_claude():
-    # wei 用正在跑的那支 Claude Code 開子 AI：在這台機器上跑一個叫 claude-check 的程序，把它的編號給 CLAUDE_PID，
-    # 寫好草稿後子 AI 應該是用它開的。它不認得 -p 會馬上結束，wei 交回的「沒有交回」那一行寫著用的執行檔。
-    # macOS 的 Python 是一支會換成 Python.app 的小程式，程序的執行檔就不是 claude-check 了，所以 macOS 改用系統的 sleep
-    source = pathlib.Path({'darwin': '/bin/sleep'}.get(sys.platform, sys.executable))
-    wait = {'darwin': ['120']}.get(sys.platform, ['-c', 'import time; time.sleep(120)'])
-    fake = pathlib.Path(tempfile.gettempdir(), 'claude-check' + source.suffix)
-    fake = {'darwin': fake}.get(sys.platform, source.with_name('claude-check' + source.suffix))
-    shutil.copy(source, fake)
-    process = subprocess.Popen([str(fake), *wait])
-    hook = next(hook for group in hooks['PostToolUse'] for hook in group['hooks'])
-    try:
-        with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as cwd:
-            problems, context = run('PostToolUse', 0, hook, SAMPLES['PostToolUse'][1], data, cwd, CLAUDE_PID=str(process.pid))
-    finally:
-        process.kill()
-        process.wait()
-        fake.unlink()
-    # 真的用它開了：交回的那一行寫著 claude-check 的完整路徑，而且不是「開不起來」
-    # macOS 的暫存資料夾 /var 其實是 /private/var，系統回的是後者，所以兩種寫法都認
-    started = any(name in context for name in {str(fake), os.path.realpath(fake)}) and '開不起來' not in context
-    return problems + ([] if started else [f'{platform}｜找 Claude Code｜子 AI 不是用 CLAUDE_PID 那支開的：{context[-300:]}'])
 
 
 failures = [f'{platform}｜{event}｜檢查沒有這種事件的輸入' for event in hooks if event not in SAMPLES]
@@ -99,6 +74,5 @@ for event, groups in hooks.items():
             # 每一個 hook 用自己的資料夾和工作目錄，跟另一段新對話一樣，互不影響
             with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as cwd:
                 failures += run(event, index, hook, sample, data, cwd)[0]
-failures += finds_running_claude()
 print('\n'.join(failures) or f'{platform}：hooks.json 的每一個 hook 都跑過了')
 sys.exit(1 if failures else 0)
