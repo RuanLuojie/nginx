@@ -59,7 +59,8 @@ jobs=$(getconf _NPROCESSORS_ONLN)
 )
 
 # 只留 wei 用得到的：幾支程式、libpq、幾個模組、share 裡 initdb 和執行時要讀的檔
-rm -rf "$out"
+# 只清空成品資料夾裡面，不刪資料夾本身：它可能是掛進容器的資料夾，刪不掉
+find "$out" -mindepth 1 -delete
 mkdir -p "$out/bin" "$out/lib/postgresql" "$out/share/postgresql/extension"
 for program in $(items programs); do cp "$prefix/bin/$program" "$out/bin/"; done
 find "$prefix/lib" -maxdepth 1 -name 'libpq.*' ! -name '*.a' -exec cp -P {} "$out/lib/" \;
