@@ -90,7 +90,7 @@ class SessionStart(unittest.TestCase):
         given = self.given_parts()
         rules = [path.read_text(encoding='utf-8').strip() for path in sorted((ROOT / TEXT['rules_dir']).glob('*.md'))]
         titles = [rule.split('：', 1)[0] for rule in rules]
-        for title in ('劃線', '對撞', '偏離', '文本', '專案結構', '資料庫設計', '程式寫法'):
+        for title in ('劃線', '找根本', '偏離', '文本', '專案結構', '資料庫設計', '程式寫法'):
             self.assertIn(title, titles)
         for rule in rules:
             self.assertEqual(sum(rule in part for part in given), 1, rule[:20])
@@ -543,11 +543,11 @@ class Declarations(unittest.TestCase):
         self.assertIn('bin/python3.12', launcher)
 
     def test_no_sub_ai(self):
-        # wei 不開子 AI（太耗額度）：沒有子 AI 的說明檔、子代理，程式不開子程序
+        # wei 不開子 AI（太耗額度）：沒有子 AI 的說明檔、子代理，程式只開自帶的 PostgreSQL 的程式，不開 claude
         self.assertFalse((ROOT / 'agents').exists())
         self.assertFalse((ROOT / 'prompts').exists())
         source = HOOK.read_text(encoding='utf-8')
-        for word in ('subprocess', '--safe-mode', 'claude-sonnet'):
+        for word in ("'claude'", '--safe-mode', 'claude-sonnet', 'shutil.which'):
             self.assertNotIn(word, source)
 
     def test_style_skill(self):
@@ -582,6 +582,101 @@ class Declarations(unittest.TestCase):
         shipped = filter(lambda path: all(['tests' not in path.relative_to(ROOT).parts, path.name != 'PLAN.md']), [*ROOT.rglob('*.md'), *ROOT.rglob('*.json'), *ROOT.rglob('*.py')])
         for path in shipped:
             self.assertNotIn('先不寫答案', path.read_text(encoding='utf-8'), path)
+
+
+class Database(unittest.TestCase):
+    # wei 自帶的 PostgreSQL：用到時才建、才開；只開本機 socket；最後一段對話關掉時關掉。
+    # 用假的 initdb、pg_ctl、psql（照平台名放在外掛複本的 runtime/postgres/ 底下），被叫到就記一筆；真的 PG 由 tools/runtime/check.py 在每個平台上驗
+    FAKE_PG = '''#!/usr/bin/env python3
+import json, os, pathlib, sys
+name, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
+with open(os.environ['PG_LOG'], 'a', encoding='utf-8') as log:
+    log.write(json.dumps([name] + args) + '\\n')
+data = pathlib.Path(args[args.index('-D') + 1]) if '-D' in args else None
+if name == 'initdb':
+    data.mkdir(parents=True)
+    (data / 'PG_VERSION').write_text('18')
+    (data / 'postgresql.conf').write_text('# initdb\\n')
+if name == 'pg_ctl' and args[0] == 'status':
+    sys.exit(0 if (data / 'running').exists() else 3)
+if name == 'pg_ctl' and args[0] == 'start':
+    (data / 'running').touch()
+if name == 'pg_ctl' and args[0] == 'stop':
+    (data / 'running').unlink()
+if name == 'psql':
+    print('1')
+'''
+
+    def setUp(self):
+        shutil.rmtree(HOME, ignore_errors=True)
+        self.plugin = WORK / 'plugin'
+        shutil.rmtree(self.plugin, ignore_errors=True)
+        for folder in ('hooks', 'text', 'rules'):
+            shutil.copytree(ROOT / folder, self.plugin / folder)
+        spec = json.loads((ROOT.parent.parent / 'tools' / 'runtime' / 'runtime.json').read_text(encoding='utf-8'))
+        for platform in spec['platforms']:
+            for name in ('initdb', 'pg_ctl', 'psql'):
+                fake = self.plugin / 'runtime' / 'postgres' / platform['name'] / 'bin' / name
+                fake.parent.mkdir(parents=True, exist_ok=True)
+                fake.write_text(self.FAKE_PG, encoding='utf-8')
+                fake.chmod(0o755)
+        self.log = WORK / 'pg.jsonl'
+        self.log.unlink(missing_ok=True)
+
+    def env(self):
+        return {**os.environ, 'HOME': str(HOME), 'CLAUDE_PLUGIN_DATA': str(DATA), 'PG_LOG': str(self.log)}
+
+    def hook(self, payload, *part):
+        done = subprocess.run([sys.executable, '-B', str(self.plugin / 'hooks' / 'wei.py'), *part], input=json.dumps(payload).encode(), capture_output=True, env=self.env())
+        return json.loads(done.stdout.decode('utf-8'))
+
+    def use(self):
+        # 像之後要用資料庫的功能一樣叫 database()、query()：交回 [開好了沒, query 的結果]
+        code = ('import io, json, runpy, sys\nsys.stdin = io.TextIOWrapper(io.BytesIO(b"{}"))\n'
+                'sys.argv = sys.argv[1:]\nwei = runpy.run_path(sys.argv[0])\nsys.stdout = sys.__stdout__\n'
+                'print(json.dumps([wei["database"](), list(wei["query"]("SELECT 1"))]))')
+        done = subprocess.run([sys.executable, '-B', '-c', code, str(self.plugin / 'hooks' / 'wei.py')], capture_output=True, env=self.env())
+        return json.loads(done.stdout.decode('utf-8').strip().splitlines()[-1])
+
+    def pg_calls(self):
+        return [json.loads(line) for line in self.log.read_text(encoding='utf-8').splitlines()] if self.log.exists() else []
+
+    def test_opening_a_conversation_does_not_open_the_database(self):
+        self.hook({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 'D1'}, '0')
+        self.assertTrue((DATA / TEXT['sessions_dir'] / 'D1').exists())
+        self.assertEqual([call for call in self.pg_calls() if call[:2] != ['pg_ctl', 'status']], [])
+
+    def test_created_once_and_opened_when_used(self):
+        self.assertEqual(self.use(), [True, [0, '1', '']])
+        self.assertEqual(self.use(), [True, [0, '1', '']])
+        names = [call[0] + ' ' + call[1] for call in self.pg_calls() if call[0] != 'psql']
+        self.assertEqual(names.count('initdb -D'), 1)
+        self.assertEqual(names.count('pg_ctl start'), 1)
+        database = DATA / TEXT['database_dir']
+        conf = (database / 'postgresql.conf').read_text(encoding='utf-8')
+        # 不開網路埠，只開資料庫資料夾裡的 socket；psql 也從那裡連
+        self.assertIn("listen_addresses = ''", conf)
+        self.assertIn("unix_socket_directories = '%s'" % database.as_posix(), conf)
+        psql = next(call for call in self.pg_calls() if call[0] == 'psql')
+        self.assertEqual(psql[psql.index('-h') + 1], database.as_posix())
+        # 建的時候的暫存資料夾不留下
+        self.assertEqual(sorted(path.name for path in DATA.iterdir() if path.name.startswith(TEXT['database_dir'])), [TEXT['database_dir']])
+
+    def test_last_conversation_closes_the_database(self):
+        for session in ('D2', 'D3'):
+            self.hook({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': session}, '0')
+        self.use()
+        running = DATA / TEXT['database_dir'] / 'running'
+        self.hook({'hook_event_name': 'SessionEnd', 'session_id': 'D2'})
+        self.assertTrue(running.exists())
+        self.hook({'hook_event_name': 'SessionEnd', 'session_id': 'D3'})
+        self.assertFalse(running.exists())
+        self.assertIn('stop', [call[1] for call in self.pg_calls() if call[0] == 'pg_ctl'])
+
+    def test_closing_without_a_database_is_quiet(self):
+        self.hook({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 'D4'}, '0')
+        self.assertEqual(self.hook({'hook_event_name': 'SessionEnd', 'session_id': 'D4'}), {})
+        self.assertNotIn('stop', [call[1] for call in self.pg_calls() if call[0] == 'pg_ctl'])
 
 
 class NoBranches(unittest.TestCase):

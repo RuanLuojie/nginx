@@ -1,5 +1,5 @@
 {
-  "description": "wei：開對話時把風格範例資料夾的位置和 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份）；使用者送出一句話時記下這句話；Claude 用 Write 寫好草稿、存好 PLAN.md 時，程式寫好材料，提醒 Claude 自己照對撞規則撞（不開子 AI）；這句話還沒撞過就要結束回覆時，擋下要它先寫草稿；這句話還沒寫 PLAN 就不讓它改檔；只有使用者打 /wei:style 時才放行寫入、刪除風格資料夾，碰到風格資料夾後重新產生一覽頁",
+  "description": "wei：開對話時把風格範例資料夾的位置和 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份）；使用者送出一句話時記下這句話；Claude 用 Write 寫好草稿、存好 PLAN.md 時，程式寫好材料，提醒 Claude 自己照對撞規則撞（不開子 AI）；這句話還沒撞過就要結束回覆時，擋下要它先寫草稿；這句話還沒寫 PLAN 就不讓它改檔；只有使用者打 /wei:style 時才放行寫入、刪除風格資料夾，碰到風格資料夾後重新產生一覽頁；最後一段對話關掉時關掉 wei 自帶的資料庫",
   "hooks": {
     "SessionStart": [
       {
@@ -78,7 +78,7 @@
               "-B",
               "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
             ],
-            "timeout": 5
+            "timeout": 40
           }
         ]
       }

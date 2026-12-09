@@ -68,6 +68,31 @@ try:
 except (OSError, subprocess.TimeoutExpired) as error:
     which = f'啟動不了：{error}'
 failures += [] if pathlib.Path(which or '.').resolve() == expected.resolve() else [f'{platform}｜選 Python｜啟動的是 {which or "（沒有）"}，應該是 {expected}']
+
+# wei 自帶的資料庫：用自帶的 Python 像之後要用資料庫的功能一樣叫 wei.py 的 database()、query()，
+# 建好、開起來、裝向量功能、算一次距離；再跑一次關對話的 hook，資料庫要被關掉。PG 不讓系統管理員帳號（root）開，這支要用一般使用者跑
+def call_wei(expression, data):
+    # 用自帶的 Python 載入 wei.py（輸入空的事件，它什麼都不做），再算 expression（wei 是 wei.py 裡的名稱）：交回算出來的值，跑不了交回錯誤的字
+    code = ('import io, json, runpy, sys\nsys.stdin = io.TextIOWrapper(io.BytesIO(b"{}"))\nsys.argv = sys.argv[1:]\n'
+            'wei = runpy.run_path(sys.argv[0])\nsys.stdout = sys.__stdout__\nprint(json.dumps(' + expression + '))')
+    environment = {**os.environ, 'CLAUDE_PLUGIN_DATA': data, 'CLAUDE_PLUGIN_ROOT': str(plugin)}
+    try:
+        done = subprocess.run(command(first)[:1] + ['-I', '-B', '-c', code, str(plugin / 'hooks' / 'wei.py')], capture_output=True, env=environment, timeout=180)
+        return json.loads(done.stdout.decode('utf-8', 'replace').strip().splitlines()[-1])
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as error:
+        return f'{error}：{done.stderr.decode("utf-8", "replace")[-300:] if "done" in locals() else ""}'
+
+
+with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as cwd:
+    used = call_wei('[wei["database"](), wei["query"]("CREATE EXTENSION IF NOT EXISTS vector", "SELECT \'[1,2,3]\'::vector <-> \'[1,2,4]\'")]', data)
+    failures += [] if isinstance(used, list) and used[0] is True and used[1][:2] == [0, '1'] else [f'{platform}｜資料庫｜開不起來或向量功能不對：{used}']
+    end = next(hook for group in hooks['SessionEnd'] for hook in group['hooks'])
+    failures += run('SessionEnd', 0, end, {'reason': 'other'}, data, cwd)[0]
+    still = call_wei('wei["running"]()', data)
+    failures += [] if still is False else [f'{platform}｜資料庫｜最後一段對話關掉後沒有關掉：{still}']
+    # 檢查失敗時，別讓伺服器留著佔住暫存資料夾
+    call_wei('wei["stop_database"]()', data)
+
 for event, groups in hooks.items():
     for index, hook in enumerate(hook for group in groups for hook in group['hooks']):
         for sample in SAMPLES.get(event, []):

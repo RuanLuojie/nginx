@@ -1,5 +1,6 @@
 # 推上 dev：先測試（外掛的單元測試、宣告檔格式），沒過就停在這裡，release 不動。
-# 測過了，挑出要發布的檔、放進 wei 自帶的 Python（tools/runtime/build.sh），照 tools/runtime/runtime.json 每個平台開一台機器跑 wei 的每一個 hook；
+# 同時每個平台在自己的機器上編 wei 自帶的 PostgreSQL 加 pgvector（tools/runtime/postgres.sh、postgres.ps1，版本在 postgres.json）。
+# 測過了，挑出要發布的檔、放進 wei 自帶的 Python（tools/runtime/build.sh）和每個平台的 PostgreSQL，照 tools/runtime/runtime.json 每個平台開一台機器跑 wei 的每一個 hook；
 # 有一個平台不過，release 不動。都過了，看每個外掛跟現在的 release 比：
 #   - 有外掛的檔改了、version 也升了（或 release 上還沒有這個外掛）→ 把使用者用得到的檔（tools/release.sh 挑出）寫成 release 分支，就是發布；
 #     release 只放這一版，不留歷史。
@@ -19,6 +20,67 @@ permissions:
   contents: write
 
 jobs:
+  # 列出 tools/runtime/runtime.json 的平台，給下面每個「一個平台一台機器」的工作用
+  platforms:
+    name: 列出平台
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: list
+        shell: bash
+        run: echo "list=$(node -p "JSON.stringify(require('./tools/runtime/runtime.json').platforms)")" >> "$GITHUB_OUTPUT"
+
+  # wei 自帶的 PostgreSQL 加 pgvector：每個平台在自己的機器上編（tools/runtime/postgres.sh、Windows 用 postgres.ps1），編好打成 tar 交給打包
+  # （tar 才留得住執行權限）；postgres.json 和兩支腳本沒改就用上次編好的，不重編
+  postgres:
+    name: PostgreSQL ${{ matrix.platform.name }}
+    needs: platforms
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.platforms.outputs.list) }}
+    runs-on: ${{ matrix.platform.runner }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: postgres.tar.gz
+          key: postgres-${{ matrix.platform.name }}-${{ hashFiles('tools/runtime/postgres.*') }}
+
+      - name: 編（Windows）
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.name == 'windows-x64' }}
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/runtime/postgres.ps1 "$env:RUNNER_TEMP\postgres"
+
+      - name: 編（macOS、Linux）
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.name != 'windows-x64' && !matrix.platform.container }}
+        shell: bash
+        run: sh tools/runtime/postgres.sh "$RUNNER_TEMP/postgres"
+
+      # Alpine（musl）在容器裡編；PG 不讓 root 開，用一般使用者跑，腳本最後才做得了自我檢查
+      - name: 編（容器）
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.container }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/postgres"
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/postgres:/out" "${{ matrix.platform.container }}" sh -c \
+            'apk add -q sudo && adduser -D build && echo "build ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/build && chown build /out && su build -c "sh /repo/tools/runtime/postgres.sh /out"'
+
+      - name: 打成 tar
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: tar -czf postgres.tar.gz -C "$RUNNER_TEMP/postgres" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: postgres-${{ matrix.platform.name }}
+          path: postgres.tar.gz
+          retention-days: 7
+
   test:
     name: 測試
     runs-on: ubuntu-latest
@@ -63,10 +125,8 @@ jobs:
   # git 也會留住 macOS、Linux 的 runtime/python 要的執行權限（GitHub 的成品上傳會弄丟）
   build:
     name: 打包
-    needs: test
+    needs: [test, postgres]
     runs-on: ubuntu-latest
-    outputs:
-      platforms: ${{ steps.platforms.outputs.list }}
     steps:
       - uses: actions/checkout@v5
 
@@ -83,11 +143,23 @@ jobs:
         shell: bash
         run: bash tools/runtime/build.sh "$RUNNER_TEMP/release/plugins/wei"
 
-      # 下面的檢查照 runtime.json 每個平台開一台機器
-      - name: 列出平台
-        id: platforms
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: postgres-*
+          path: ${{ runner.temp }}/postgres
+
+      # 每個平台編好的 PostgreSQL 放進 <外掛資料夾>/runtime/postgres/<平台名>/
+      - name: 放進 wei 自帶的 PostgreSQL
         shell: bash
-        run: echo "list=$(node -p "JSON.stringify(require('./tools/runtime/runtime.json').platforms)")" >> "$GITHUB_OUTPUT"
+        run: |
+          for archive in "$RUNNER_TEMP"/postgres/postgres-*/postgres.tar.gz; do
+            name=$(basename "$(dirname "$archive")"); name=${name#postgres-}
+            dest="$RUNNER_TEMP/release/plugins/wei/runtime/postgres/$name"
+            mkdir -p "$dest"
+            tar -xzf "$archive" -C "$dest"
+            echo "$name：$(du -sh "$dest" | cut -f1)"
+          done
+          echo "PostgreSQL 合計：$(du -sh "$RUNNER_TEMP/release/plugins/wei/runtime/postgres" | cut -f1)"
 
       - name: 打包
         shell: bash
@@ -107,11 +179,11 @@ jobs:
   # 每個平台在自己的機器上，照 hooks.json 用自帶的 Python 跑 wei 的每一個 hook；有一個平台不過就不發布
   check:
     name: 檢查 ${{ matrix.platform.name }}
-    needs: build
+    needs: [platforms, build]
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(needs.build.outputs.platforms) }}
+        platform: ${{ fromJSON(needs.platforms.outputs.list) }}
     runs-on: ${{ matrix.platform.runner }}
     # 檢查印中文；Windows 的主控台預設不是 UTF-8
     env:
@@ -140,13 +212,14 @@ jobs:
         shell: bash
         run: python tools/runtime/check.py "$RUNNER_TEMP/release/plugins/wei" "${{ matrix.platform.name }}"
 
-      # Alpine（musl）在容器裡跑；容器裡另外裝一份 Python 只用來跑檢查，wei 用的還是自帶的那一份
+      # Alpine（musl）在容器裡跑；容器裡另外裝一份 Python 只用來跑檢查，wei 用的還是自帶的那一份；
+      # 用一般使用者跑，因為 wei 自帶的 PostgreSQL 不讓 root 開
       - name: 跑 wei 的每一個 hook（容器）
         if: ${{ matrix.platform.container }}
         shell: bash
         run: |
           docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/release:/release" -w /repo "${{ matrix.platform.container }}" \
-            sh -c 'apk add -q python3 && python3 tools/runtime/check.py /release/plugins/wei "${{ matrix.platform.name }}"'
+            sh -c 'apk add -q python3 && adduser -D check && su check -c "python3 tools/runtime/check.py /release/plugins/wei ${{ matrix.platform.name }}"'
 
   release:
     name: 發布

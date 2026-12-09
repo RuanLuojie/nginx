@@ -1,0 +1,18 @@
+{
+  "postgres": {
+    "version": "18.1",
+    "url": "https://ftp.postgresql.org/pub/source/v18.1/postgresql-18.1.tar.bz2",
+    "sha256": "ff86675c336c46e98ac991ebb306d1b67621ece1d06787beaade312c2c915d54"
+  },
+  "pgvector": {
+    "version": "1.0.0",
+    "url": "https://github.com/pgvector/pgvector/archive/refs/tags/v1.0.0.tar.gz",
+    "sha256": "4c51677b5620bce4544f06b34e354805ce05662be58927ae6119ce54c4d15952"
+  },
+  "windows": {
+    "url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.1.0/postgresql-18.1.0-x86_64-pc-windows-msvc.zip",
+    "sha256": "ec0390b607f04e1499de7b0ec934f5bc4d999c4b5af02dafac3c6ad07e4744da"
+  },
+  "programs": ["postgres", "initdb", "pg_ctl", "psql"],
+  "modules": ["plpgsql", "dict_snowball", "vector"]
+}

@@ -43,6 +43,15 @@
   "materials_dir": "materials",
   "drafts_dir": "drafts",
   "plans_dir": "plans",
+  "sessions_dir": "sessions",
+  "database_dir": "postgres",
+  "database_log": "server.log",
+  "database_settings": [
+    "listen_addresses = ''",
+    "unix_socket_directories = '{{folder}}'",
+    "shared_buffers = 16MB",
+    "max_connections = 20"
+  ],
   "plan_tag": "-plan-",
   "draft_done": "wei：草稿檔已經刪掉，材料寫在 {{material}}。照對撞規則自己撞（wei 不開子 AI）：用 Read 讀材料，列角色、站在每個角色的位置照字面挑問題、追到唯一的根本，照根本改好回覆，把定稿打在對話框；改好的不用再存稿、再撞；不需要對撞就直接打出來；需求還不完整，就只問使用者缺的那一件事。",
   "plan_done": "wei：這份 PLAN（{{plan}}）的材料寫在 {{material}}。照對撞規則自己撞（wei 不開子 AI）：用 Read 讀材料，列角色、站在每個角色的位置照字面挑問題、追到唯一的根本；要改就照根本改 PLAN（改好的不再撞），不用改就照 PLAN 動手。撞 PLAN 不算回覆撞過，回覆一樣要存稿、撞、定稿。",
