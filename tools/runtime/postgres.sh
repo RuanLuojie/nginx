@@ -52,10 +52,11 @@ jobs=$(getconf _NPROCESSORS_ONLN)
   make -s install > /dev/null
 )
 # pgvector 預設用 -march=native（只適合編的這台 CPU），OPTFLAGS 清空才能在別台跑
+# musl 的 float.h 沒有 FLT16_MAX，pgvector 在 arm64 用 _Float16 時會編不過；照編譯器自己的 __FLT16_MAX__ 補上（glibc、macOS 的 float.h 也是這樣定義，不衝突）
 (
   cd "$work"/pgvector-*
-  make -s OPTFLAGS="" PG_CONFIG="$prefix/bin/pg_config" > /dev/null
-  make -s OPTFLAGS="" PG_CONFIG="$prefix/bin/pg_config" install > /dev/null
+  make -s OPTFLAGS="" PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__" PG_CONFIG="$prefix/bin/pg_config" > /dev/null
+  make -s OPTFLAGS="" PG_CPPFLAGS="-DFLT16_MAX=__FLT16_MAX__" PG_CONFIG="$prefix/bin/pg_config" install > /dev/null
 )
 
 # 只留 wei 用得到的：幾支程式、libpq、幾個模組、share 裡 initdb 和執行時要讀的檔
