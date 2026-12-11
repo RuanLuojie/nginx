@@ -1,4 +1,5 @@
 {
+  "description": "ssot 的殼：開對話時刪掉舊版留下的知識和資料；不收知識、不查知識",
   "hooks": {
     "SessionStart": [
       {
@@ -7,71 +8,11 @@
             "type": "command",
             "command": "${user_config.python}",
             "args": [
+              "-I",
               "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/knowledge.py"
+              "${CLAUDE_PLUGIN_ROOT}/hooks/clean.py"
             ],
             "timeout": 15
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "^Read$|^Edit$|^Write$|^NotebookEdit$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${user_config.python}",
-            "args": [
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/knowledge.py"
-            ],
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${user_config.python}",
-            "args": [
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/knowledge.py"
-            ],
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${user_config.python}",
-            "args": [
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/knowledge.py"
-            ],
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${user_config.python}",
-            "args": [
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/knowledge.py"
-            ],
-            "timeout": 5
           }
         ]
       }

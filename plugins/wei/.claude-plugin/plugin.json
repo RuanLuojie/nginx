@@ -1,7 +1,7 @@
 {
   "name": "wei",
   "displayName": "wei（唯、為、way）",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "wei：讓 Claude 照作者的思維做事；每次回覆你之前，Claude 先站在不同的人的位置挑問題（對撞）。不開子 AI，不另外花額度。",
   "author": {
     "name": "RuanLuojie",

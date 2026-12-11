@@ -1,8 +1,8 @@
 {
   "name": "ssot",
   "displayName": "Single Source of Truth (SSOT)",
-  "version": "0.6.0",
-  "description": "ssot：記住你在對話裡定下的事，之後你講到相關的事，自動交給 Claude，不用重講。會花額度（對話壓縮前、結束時，背景 AI 記一次；模型在外掛選項 model 選，沒選用 sonnet）。",
+  "version": "0.7.0",
+  "description": "ssot：知識庫。這一版是空殼，不收知識、不查知識；更新後刪掉舊版存的知識。",
   "author": {
     "name": "RuanLuojie",
     "url": "https://github.com/RuanLuojie"
@@ -14,15 +14,9 @@
     "python": {
       "type": "string",
       "title": "Python 指令",
-      "description": "啟動 Python 的指令名稱或完整路徑，一定要填（沒填的話所有 hook 都會失敗）。macOS、Linux 填 python3；Windows 填 python 或 py（或 python.exe 的完整路徑）。",
+      "description": "啟動 Python 的指令名稱或完整路徑。macOS、Linux 填 python3；Windows 填 python 或 py（或 python.exe 的完整路徑）。",
       "required": true,
       "default": "python3"
-    },
-    "model": {
-      "type": "string",
-      "title": "背景 AI 的模型",
-      "description": "整理知識的背景 AI 用哪個模型，例：haiku、sonnet、opus。不填、或填了不存在的模型，就用 sonnet。",
-      "required": false
     }
   }
 }

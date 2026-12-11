@@ -6,7 +6,7 @@
 
 | 外掛 | 做什麼 | 花額度嗎 |
 |---|---|---|
-| [ssot](plugins/ssot/README.md) | 記住你在對話裡定下的事，之後自動交給 Claude | 會 |
+| [ssot](plugins/ssot/README.md) | 知識庫；這一版是空殼，不收知識、不查知識 | 不會 |
 | [wei](plugins/wei/README.md) | 照作者的思維做事，每次回覆你之前先對撞 | 不會 |
 | [disegno](plugins/disegno/README.md) | 做畫面照同一套範本，做出來不像 AI 做的 | 不會 |
 
@@ -91,5 +91,3 @@ wei 裝好約佔 160 MB，不會動你電腦上原本的 Python。跑不起來�
 ## 授權
 
 - nginx 和每個外掛：MIT，© 2026 RuanLuojie（[LICENSE](LICENSE)）
-- jieba 詞典（`plugins/ssot/dict/words.txt`）：MIT（[LICENSE-jieba.txt](plugins/ssot/dict/LICENSE-jieba.txt)）
-- OpenCC 轉換表（`plugins/ssot/dict/` 的 `TWPhrasesRev.txt`、`TSPhrases.txt`、`TSCharacters.txt`）：Apache-2.0（[LICENSE-opencc.txt](plugins/ssot/dict/LICENSE-opencc.txt)）
