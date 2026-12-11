@@ -1,0 +1,22 @@
+{
+  "name": "disegno",
+  "displayName": "disegno",
+  "version": "0.1.1",
+  "description": "disegno：做畫面、修畫面時照同一套範本做，做出來不像 AI 做的。不花額度。",
+  "author": {
+    "name": "RuanLuojie",
+    "url": "https://github.com/RuanLuojie"
+  },
+  "homepage": "https://github.com/RuanLuojie/nginx/tree/release/plugins/disegno",
+  "repository": "https://github.com/RuanLuojie/nginx",
+  "license": "MIT",
+  "userConfig": {
+    "python": {
+      "type": "string",
+      "title": "Python 指令",
+      "description": "啟動 Python 的指令名稱或完整路徑，一定要填（沒填的話 hook 會失敗）。macOS、Linux 填 python3；Windows 填 python 或 py（或 python.exe 的完整路徑）。",
+      "required": true,
+      "default": "python3"
+    }
+  }
+}

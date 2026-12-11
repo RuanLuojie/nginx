@@ -1,0 +1,24 @@
+{
+  "name": "nginx",
+  "description": "nginx 的外掛市集：一個功能一個外掛，只裝要的。目前有 ssot（知識庫，這一版是空殼）、wei（照作者的思維做事）和 disegno（做畫面時照同一套範本做，做出來不像 AI 做的）。",
+  "owner": {
+    "name": "RuanLuojie"
+  },
+  "plugins": [
+    {
+      "name": "ssot",
+      "source": "./plugins/ssot",
+      "description": "ssot：知識庫。這一版是空殼，不收知識、不查知識；更新後刪掉舊版存的知識。"
+    },
+    {
+      "name": "wei",
+      "source": "./plugins/wei",
+      "description": "wei：讓 Claude 照作者的思維做事；每次回覆你之前，Claude 先站在不同的人的位置挑問題（對撞）。不開子 AI，不另外花額度。"
+    },
+    {
+      "name": "disegno",
+      "source": "./plugins/disegno",
+      "description": "disegno：做畫面、修畫面時照同一套範本做，做出來不像 AI 做的。不花額度。"
+    }
+  ]
+}
