@@ -1,18 +1,73 @@
 {
-  "description": "ssot 的殼：開對話時刪掉舊版留下的知識和資料；不收知識、不查知識",
+  "description": "ssot：開對話時清掉舊版的資料、補整理上次沒整理完的；使用者送出一句話時記下這句話；Claude 讀檔、改檔之前交出相關的知識；對話快被壓縮、對話結束時在背景整理知識",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/ssot",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/clean.py"
+              "hook"
             ],
             "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/ssot",
+            "args": [
+              "hook"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^Read$|^Edit$|^Write$|^MultiEdit$|^NotebookEdit$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/ssot",
+            "args": [
+              "hook"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/ssot",
+            "args": [
+              "hook"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/ssot",
+            "args": [
+              "hook"
+            ],
+            "timeout": 10
           }
         ]
       }

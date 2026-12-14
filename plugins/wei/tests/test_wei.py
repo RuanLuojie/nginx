@@ -60,12 +60,16 @@ class SessionStart(unittest.TestCase):
         (DATA / 'reminded.json').write_text('[]', encoding='utf-8')
         (DATA / 'runs').mkdir(parents=True, exist_ok=True)
         (DATA / 'runs' / 'S1.md').write_text('舊的 /wei:run 材料', encoding='utf-8')
+        (DATA / 'sessions').mkdir(parents=True, exist_ok=True)
+        (DATA / 'sessions' / 'S0').write_text('', encoding='utf-8')
+        (DATA / 'postgres').mkdir(parents=True, exist_ok=True)
+        (DATA / 'postgres' / 'PG_VERSION').write_text('18', encoding='utf-8')
 
     def test_gives_the_thinking_and_the_roles_file(self):
         output = run({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 'S1'})
         self.assertEqual(output['hookSpecificOutput']['hookEventName'], 'SessionStart')
         given = ''.join(self.given_parts())
-        for title in ('劃線：', '偏離：', '文本：'):
+        for title in ('找根本：', '唯一來源：', '文本：'):
             self.assertIn(TEXT['rule_sep'] + title, given)
         self.assertIn(str(DATA / TEXT['roles_file']), context(output))
         # 這段對話的草稿檔，寫成絕對路徑
@@ -78,6 +82,8 @@ class SessionStart(unittest.TestCase):
         self.assertFalse((DATA.parent / 'stress-nginx').exists())
         self.assertFalse((DATA / 'reminded.json').exists())
         self.assertFalse((DATA / 'runs').exists())
+        self.assertFalse((DATA / 'sessions').exists())
+        self.assertFalse((DATA / 'postgres').exists())
         self.assertEqual((DATA.parent / 'ssot-nginx' / 'knowledge.db').read_text(encoding='utf-8'), 'keep')
         self.assertTrue((DATA.parent / "stress-other-nginx").is_dir())
 
@@ -90,7 +96,7 @@ class SessionStart(unittest.TestCase):
         given = self.given_parts()
         rules = [path.read_text(encoding='utf-8').strip() for path in sorted((ROOT / TEXT['rules_dir']).glob('*.md'))]
         titles = [rule.split('：', 1)[0] for rule in rules]
-        for title in ('劃線', '找根本', '偏離', '文本', '專案結構', '資料庫設計', '程式寫法'):
+        for title in ('找根本', '唯一來源', 'PLAN', '文本', '專案結構', '資料庫設計', '程式寫法'):
             self.assertIn(title, titles)
         for rule in rules:
             self.assertEqual(sum(rule in part for part in given), 1, rule[:20])
@@ -154,7 +160,7 @@ class Collide(unittest.TestCase):
         return DATA / TEXT['drafts_dir'] / (session + '.md')
 
     def got(self, session, output):
-        # 交給父 AI 的是提醒：材料檔在哪、自己照對撞規則撞；交回材料的內容
+        # 交給父 AI 的是提醒：材料檔在哪、自己撞；交回材料的內容
         path = self.material(session)
         self.assertEqual(context(output), TEXT['draft_done'].replace('{{material}}', str(path)))
         self.assertEqual(output['hookSpecificOutput']['hookEventName'], 'PostToolUse')
@@ -264,6 +270,21 @@ class Collide(unittest.TestCase):
         # 撞過了，定稿是撞過的草稿就放行
         self.assertEqual(self.stop('C2'), {})
 
+    def test_material_has_the_plans_of_this_conversation(self):
+        # 撞回覆的材料附上這段對話寫過的每一份 PLAN（前面的句子寫的也算），父 AI 拿這一句話之後做的事去對 PLAN 寫的目的；還沒寫過 PLAN 就照實寫沒有
+        say('C30', '幫我加登入')
+        self.assertIn(TEXT['no_plans'], self.got('C30', self.draft('C30')))
+        plan = self.project / 'PLAN.md'
+        self.written('C30', plan, '登入：讓帳號進站台\n- 錯三次鎖十分鐘')
+        say('C30', '繼續')
+        material = self.got('C30', self.draft('C30'))
+        self.assertIn('- ' + str(plan), material)
+        self.assertNotIn(TEXT['no_plans'], material)
+        self.assertNotIn('{{', material)
+        # 別段對話寫的 PLAN 不算
+        say('C31', '繼續')
+        self.assertIn(TEXT['no_plans'], self.got('C31', self.draft('C31')))
+
     def test_changed_files_are_listed_when_a_tool_changed_them(self):
         say('C5', '改一下')
         (self.project / 'app.py').write_text('x', encoding='utf-8')
@@ -356,7 +377,7 @@ class Collide(unittest.TestCase):
 
 
 class PlanFirst(unittest.TestCase):
-    # 這句話還沒寫 PLAN，就不讓父 AI、子代理用 Write、Edit 改對話資料夾底下的檔
+    # 這段對話還沒讀過、寫過 PLAN，就不讓父 AI、子代理用 Write、Edit 改對話資料夾底下的檔
     def setUp(self):
         self.project = WORK / 'plan-project'
         shutil.rmtree(self.project, ignore_errors=True)
@@ -374,7 +395,10 @@ class PlanFirst(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'session_id': session, 'cwd': str(self.project), 'tool_input': {'file_path': str(path), 'content': text}})
 
-    def test_needs_a_plan_this_sentence(self):
+    def read(self, session, path):
+        return run({'hook_event_name': 'PreToolUse', 'tool_name': 'Read', 'session_id': session, 'cwd': str(self.project), 'tool_input': {'file_path': str(path)}})
+
+    def test_needs_a_plan_in_this_conversation(self):
         say('P1', '幫我加一個功能')
         self.assertTrue(self.denied(self.write('P1', self.project / 'src' / 'app.py')))
         # PLAN.md 本身可以寫（檔名不分大小寫）
@@ -383,8 +407,25 @@ class PlanFirst(unittest.TestCase):
         plan = self.project / 'src' / 'PLAN.md'
         self.save('P1', plan, '功能：目的\n- 需求')
         self.assertEqual(self.write('P1', self.project / 'src' / 'app.py'), {})
-        # 子代理照同一句話的紀錄判斷
+        # 子代理照同一段對話的紀錄判斷
         self.assertEqual(self.write('P1', self.project / 'src' / 'app.py', agent_id='a1'), {})
+        # 手上有 PLAN 了：使用者再打一句話，不用為了改檔再改一次 PLAN
+        say('P1', '好，繼續')
+        self.assertEqual(self.write('P1', self.project / 'src' / 'app.py'), {})
+
+    def test_reading_a_plan_counts(self):
+        # 讀過這個專案已經有的 PLAN 就算手上有 PLAN；沒有那個檔的不算；別段對話讀的不算
+        plan = self.project / 'PLAN.md'
+        plan.write_text('功能：目的', encoding='utf-8')
+        os.utime(plan, (1, 1))
+        say('P6', '接著做')
+        self.assertTrue(self.denied(self.write('P6', self.project / 'app.py')))
+        self.read('P6', self.project / 'missing' / 'PLAN.md')
+        self.assertTrue(self.denied(self.write('P6', self.project / 'app.py')))
+        self.read('P6', plan)
+        self.assertEqual(self.write('P6', self.project / 'app.py'), {})
+        say('P7', '接著做')
+        self.assertTrue(self.denied(self.write('P7', self.project / 'app.py')))
 
     def test_plan_changed_any_way_counts(self):
         # 這一句話之後改過 PLAN 就算寫了，不管是怎麼改的（例：用終端機改的）
@@ -582,101 +623,6 @@ class Declarations(unittest.TestCase):
         shipped = filter(lambda path: all(['tests' not in path.relative_to(ROOT).parts, path.name != 'PLAN.md']), [*ROOT.rglob('*.md'), *ROOT.rglob('*.json'), *ROOT.rglob('*.py')])
         for path in shipped:
             self.assertNotIn('先不寫答案', path.read_text(encoding='utf-8'), path)
-
-
-class Database(unittest.TestCase):
-    # wei 自帶的 PostgreSQL：用到時才建、才開；只開本機 socket；最後一段對話關掉時關掉。
-    # 用假的 initdb、pg_ctl、psql（照平台名放在外掛複本的 runtime/postgres/ 底下），被叫到就記一筆；真的 PG 由 tools/runtime/check.py 在每個平台上驗
-    FAKE_PG = '''#!/usr/bin/env python3
-import json, os, pathlib, sys
-name, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
-with open(os.environ['PG_LOG'], 'a', encoding='utf-8') as log:
-    log.write(json.dumps([name] + args) + '\\n')
-data = pathlib.Path(args[args.index('-D') + 1]) if '-D' in args else None
-if name == 'initdb':
-    data.mkdir(parents=True)
-    (data / 'PG_VERSION').write_text('18')
-    (data / 'postgresql.conf').write_text('# initdb\\n')
-if name == 'pg_ctl' and args[0] == 'status':
-    sys.exit(0 if (data / 'running').exists() else 3)
-if name == 'pg_ctl' and args[0] == 'start':
-    (data / 'running').touch()
-if name == 'pg_ctl' and args[0] == 'stop':
-    (data / 'running').unlink()
-if name == 'psql':
-    print('1')
-'''
-
-    def setUp(self):
-        shutil.rmtree(HOME, ignore_errors=True)
-        self.plugin = WORK / 'plugin'
-        shutil.rmtree(self.plugin, ignore_errors=True)
-        for folder in ('hooks', 'text', 'rules'):
-            shutil.copytree(ROOT / folder, self.plugin / folder)
-        spec = json.loads((ROOT.parent.parent / 'tools' / 'runtime' / 'runtime.json').read_text(encoding='utf-8'))
-        for platform in spec['platforms']:
-            for name in ('initdb', 'pg_ctl', 'psql'):
-                fake = self.plugin / 'runtime' / 'postgres' / platform['name'] / 'bin' / name
-                fake.parent.mkdir(parents=True, exist_ok=True)
-                fake.write_text(self.FAKE_PG, encoding='utf-8')
-                fake.chmod(0o755)
-        self.log = WORK / 'pg.jsonl'
-        self.log.unlink(missing_ok=True)
-
-    def env(self):
-        return {**os.environ, 'HOME': str(HOME), 'CLAUDE_PLUGIN_DATA': str(DATA), 'PG_LOG': str(self.log)}
-
-    def hook(self, payload, *part):
-        done = subprocess.run([sys.executable, '-B', str(self.plugin / 'hooks' / 'wei.py'), *part], input=json.dumps(payload).encode(), capture_output=True, env=self.env())
-        return json.loads(done.stdout.decode('utf-8'))
-
-    def use(self):
-        # 像之後要用資料庫的功能一樣叫 database()、query()：交回 [開好了沒, query 的結果]
-        code = ('import io, json, runpy, sys\nsys.stdin = io.TextIOWrapper(io.BytesIO(b"{}"))\n'
-                'sys.argv = sys.argv[1:]\nwei = runpy.run_path(sys.argv[0])\nsys.stdout = sys.__stdout__\n'
-                'print(json.dumps([wei["database"](), list(wei["query"]("SELECT 1"))]))')
-        done = subprocess.run([sys.executable, '-B', '-c', code, str(self.plugin / 'hooks' / 'wei.py')], capture_output=True, env=self.env())
-        return json.loads(done.stdout.decode('utf-8').strip().splitlines()[-1])
-
-    def pg_calls(self):
-        return [json.loads(line) for line in self.log.read_text(encoding='utf-8').splitlines()] if self.log.exists() else []
-
-    def test_opening_a_conversation_does_not_open_the_database(self):
-        self.hook({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 'D1'}, '0')
-        self.assertTrue((DATA / TEXT['sessions_dir'] / 'D1').exists())
-        self.assertEqual([call for call in self.pg_calls() if call[:2] != ['pg_ctl', 'status']], [])
-
-    def test_created_once_and_opened_when_used(self):
-        self.assertEqual(self.use(), [True, [0, '1', '']])
-        self.assertEqual(self.use(), [True, [0, '1', '']])
-        names = [call[0] + ' ' + call[1] for call in self.pg_calls() if call[0] != 'psql']
-        self.assertEqual(names.count('initdb -D'), 1)
-        self.assertEqual(names.count('pg_ctl start'), 1)
-        database = DATA / TEXT['database_dir']
-        conf = (database / 'postgresql.conf').read_text(encoding='utf-8')
-        # 不開網路埠，只開資料庫資料夾裡的 socket；psql 也從那裡連
-        self.assertIn("listen_addresses = ''", conf)
-        self.assertIn("unix_socket_directories = '%s'" % database.as_posix(), conf)
-        psql = next(call for call in self.pg_calls() if call[0] == 'psql')
-        self.assertEqual(psql[psql.index('-h') + 1], database.as_posix())
-        # 建的時候的暫存資料夾不留下
-        self.assertEqual(sorted(path.name for path in DATA.iterdir() if path.name.startswith(TEXT['database_dir'])), [TEXT['database_dir']])
-
-    def test_last_conversation_closes_the_database(self):
-        for session in ('D2', 'D3'):
-            self.hook({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': session}, '0')
-        self.use()
-        running = DATA / TEXT['database_dir'] / 'running'
-        self.hook({'hook_event_name': 'SessionEnd', 'session_id': 'D2'})
-        self.assertTrue(running.exists())
-        self.hook({'hook_event_name': 'SessionEnd', 'session_id': 'D3'})
-        self.assertFalse(running.exists())
-        self.assertIn('stop', [call[1] for call in self.pg_calls() if call[0] == 'pg_ctl'])
-
-    def test_closing_without_a_database_is_quiet(self):
-        self.hook({'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 'D4'}, '0')
-        self.assertEqual(self.hook({'hook_event_name': 'SessionEnd', 'session_id': 'D4'}), {})
-        self.assertNotIn('stop', [call[1] for call in self.pg_calls() if call[0] == 'pg_ctl'])
 
 
 class NoBranches(unittest.TestCase):

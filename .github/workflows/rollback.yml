@@ -1,0 +1,72 @@
+# 退版：新版出問題時，讓使用者回到出問題之前的那一版。
+# 作者在 GitHub 的 Actions → 退版 → Run workflow，填外掛和要回到的版本（例：ssot、0.3.0）。
+# 從那一版發布時留的標籤（<外掛>-v<版本>，發布時 ci.yml 標的）拿出那個外掛的檔，放進現在的 release，
+# 版本號改成比 release 上現在的再高一位（最後一位加一，例：0.3.1 → 0.3.2），寫進 release，再標上新版本的標籤；
+# 只動指定的那一個外掛，其他外掛照 release 現在的樣子。使用者照平常更新（claude plugin update）就回到那一版。
+# 之後 dev 要再發布這個外掛，plugin.json 的 version 要比退版後的更高（例：0.3.3），不然 ci.yml 整次不發布。
+name: 退版
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: 外掛（例：ssot）
+        required: true
+      version:
+        description: 要回到的版本（例：0.3.0）
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  rollback:
+    name: ${{ inputs.plugin }} 回到 ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拿現在的 release 和那一版
+        shell: bash
+        env:
+          PLUGIN: ${{ inputs.plugin }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          remote="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          echo "REMOTE=$remote" >> "$GITHUB_ENV"
+          git clone -q --depth=1 -b release "$remote" "$RUNNER_TEMP/release"
+          git clone -q --depth=1 -b "$PLUGIN-v$VERSION" "$remote" "$RUNNER_TEMP/old" \
+            || { echo "::error::找不到 $PLUGIN $VERSION 發布時留的那一份（標籤 $PLUGIN-v$VERSION）"; exit 1; }
+          test -d "$RUNNER_TEMP/old/plugins/$PLUGIN" || { echo "::error::那一版裡沒有 $PLUGIN"; exit 1; }
+          test -d "$RUNNER_TEMP/release/plugins/$PLUGIN" || { echo "::error::現在的 release 裡沒有 $PLUGIN"; exit 1; }
+
+      # 新版本號：release 上現在的版本最後一位加一；換上那一版的檔，plugin.json 的 version 改成新版本號
+      - name: 換回那一版
+        shell: bash
+        env:
+          PLUGIN: ${{ inputs.plugin }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          current=$(node -p "require('./plugins/$PLUGIN/.claude-plugin/plugin.json').version")
+          next=$(node -p "const v='$current'.split('.').map(Number); v[2]++; v.join('.')")
+          rm -rf "plugins/$PLUGIN"
+          cp -a "$RUNNER_TEMP/old/plugins/$PLUGIN" "plugins/$PLUGIN"
+          node -e "const fs=require('fs'), p='plugins/$PLUGIN/.claude-plugin/plugin.json', j=JSON.parse(fs.readFileSync(p,'utf8')); j.version='$next'; fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n')"
+          echo "$PLUGIN：$current → $next（內容是 $VERSION）"
+          echo "NEXT=$next" >> "$GITHUB_ENV"
+
+      # 寫進 release（跟 ci.yml 一樣只放這一版，不留歷史），標上新版本的標籤
+      - name: 寫入 release
+        shell: bash
+        env:
+          PLUGIN: ${{ inputs.plugin }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          rm -rf .git
+          git init -q -b release
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "退版 $PLUGIN $VERSION（版本號 $NEXT）"
+          git push -q --force "$REMOTE" release
+          git tag "$PLUGIN-v$NEXT" && git push -q "$REMOTE" "refs/tags/$PLUGIN-v$NEXT"

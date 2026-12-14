@@ -6,17 +6,17 @@
 
 | 外掛 | 做什麼 | 花額度嗎 |
 |---|---|---|
-| [ssot](plugins/ssot/README.md) | 知識庫；這一版是空殼，不收知識、不查知識 | 不會 |
+| [ssot](plugins/ssot/README.md) | 知識庫：把你定下的事整理成知識，Claude 讀改檔前交給它 | 會：對話快被壓縮、結束時用 Sonnet 5.5 整理 |
 | [wei](plugins/wei/README.md) | 照作者的思維做事，每次回覆你之前先對撞 | 不會 |
 | [disegno](plugins/disegno/README.md) | 做畫面照同一套範本，做出來不像 AI 做的 | 不會 |
 
 ## 需要什麼
 
 - 裝好、登入的 Claude Code；在終端機輸入 `claude --version` 看得到版本
-- ssot、disegno：電腦上要有 Python 3；Windows 安裝 Python 時勾「Add python.exe to PATH」
-- wei：不用裝 Python，支援的系統見下表
+- disegno：電腦上要有 Python 3；Windows 安裝 Python 時勾「Add python.exe to PATH」
+- wei、ssot：不用裝 Python，支援的系統見下表
 
-### wei 支援的系統
+### wei、ssot 支援的系統
 
 | 作業系統 | 測過的版本 | 架構 |
 |---|---|---|
@@ -33,7 +33,7 @@
 - Mac：左上角蘋果 → 關於這台 Mac → 晶片
 - Linux：終端機輸入 `uname -m`，`x86_64` 是 x64，`aarch64` 是 ARM64
 
-wei 裝好約佔 160 MB，不會動你電腦上原本的 Python。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
+wei 裝好約佔 160 MB，不會動你電腦上原本的 Python；ssot 裝好約佔 130 MB（向量模型約 96 MB）。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
 
 ## 安裝
 
@@ -49,11 +49,11 @@ wei 裝好約佔 160 MB，不會動你電腦上原本的 Python。跑不起來�
 
    ```
    claude plugin install wei@nginx
-   claude plugin install ssot@nginx --config python=python3
+   claude plugin install ssot@nginx
    claude plugin install disegno@nginx --config python=python3
    ```
 
-   Windows 的 ssot、disegno 把 `python3` 換成 `python`。
+   Windows 的 disegno 把 `python3` 換成 `python`。
 
 3. 開新的對話，或在對話裡輸入 `/reload-plugins`。
 
@@ -91,3 +91,4 @@ wei 裝好約佔 160 MB，不會動你電腦上原本的 Python。跑不起來�
 ## 授權
 
 - nginx 和每個外掛：MIT，© 2026 RuanLuojie（[LICENSE](LICENSE)）
+- ssot 帶的向量模型 bge-small-zh-v1.5：MIT，© BAAI

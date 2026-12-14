@@ -1,0 +1,163 @@
+using System.Text.Json.Nodes;
+
+namespace Ssot;
+
+/// <summary>
+/// Claude Code 的 hook：開對話時清掉舊版的資料、補整理上次沒整理完的；使用者送出一句話時記下這句話；
+/// Claude 讀檔、改檔之前交出相關的知識；對話快被壓縮、對話結束時在背景整理這段對話
+/// </summary>
+internal sealed class Hooks
+{
+    static readonly HashSet<string> FileTools = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
+    static readonly string[] FormerFolders = ["ssot-hardskill", "knowledge-hardskill", "memory-hardskill"];
+    /// <summary>被壓縮、清空後重新開始：之前給過的知識已經不在 Claude 眼前，要重新給</summary>
+    static readonly HashSet<string> Restarts = ["compact", "clear"];
+    static readonly TimeSpan SessionsKept = TimeSpan.FromDays(30);
+
+    readonly Place place;
+    readonly Func<Tuning> tuning;
+    readonly Func<Bert> bert;
+    readonly Action<string[]> spawn;
+    /// <summary>每個事件的處理；表裡沒有的事件不處理</summary>
+    readonly Dictionary<string, Func<JsonObject, string, string?>> events;
+
+    /// <summary>建立 hook 的處理</summary>
+    /// <param name="place">位置</param>
+    /// <param name="tuning">查知識的參數（用到才讀）</param>
+    /// <param name="bert">算向量的模型（用到才載入）</param>
+    /// <param name="spawn">開背景工作的方法</param>
+    public Hooks(Place place, Func<Tuning> tuning, Func<Bert> bert, Action<string[]> spawn)
+    {
+        this.place = place;
+        this.tuning = tuning;
+        this.bert = bert;
+        this.spawn = spawn;
+        events = new()
+        {
+            ["SessionStart"] = Start,
+            ["UserPromptSubmit"] = Said,
+            ["PreToolUse"] = BeforeFile,
+            ["PreCompact"] = Organize,
+            ["SessionEnd"] = Organize,
+        };
+    }
+
+    /// <summary>處理一個 hook 事件；回要印給 Claude Code 的 JSON（沒有要交的是 null）；背景整理用的 claude 自己的對話（SSOT_INTERNAL=1）、沒有對話編號的不處理</summary>
+    /// <param name="payload">Claude Code 交來的事件</param>
+    public string? Handle(JsonObject payload)
+    {
+        var id = Json.Text(payload, "session_id");
+        var handled = (Environment.GetEnvironmentVariable("SSOT_INTERNAL") != "1") & (Session.SafeName(id).Length > 0);
+        var name = Rule.Pick(handled, () => Json.Text(payload, "hook_event_name"), () => "");
+        return events.GetValueOrDefault(name, (_, _) => null)(payload, id);
+    }
+
+    /// <summary>開對話：清掉舊版留下的資料；記下這段對話開在哪個資料夾（被壓縮、清空後重新開始時，之前給過的知識要重新給）；補整理之前沒整理完的對話</summary>
+    string? Start(JsonObject payload, string id)
+    {
+        RemoveFormer();
+        var session = Session.Read(place, id);
+        session.Project = Rule.First(session.Project, Json.Text(payload, "cwd"));
+        Rule.Pick(Restarts.Contains(Json.Text(payload, "source")), session.Given.Clear, Rule.Nothing);
+        session.Write(place, id);
+
+        foreach (var file in Files(place.Jobs))
+        {
+            var job = Session.SafeName(Path.GetFileNameWithoutExtension(file));
+            var state = Rule.Or(Job.Read(place, job), new Job());
+            var length = Edge.Guard(() => new FileInfo(state.Transcript).Length, -1L);
+            // 對話檔還在、比上次整理到的長：補整理；對話檔不在了：進度檔刪掉
+            Rule.Pick(length > state.Offset, () => spawn(["organize", job]), Rule.Nothing);
+            Rule.Pick(length < 0, () => Delete(file), Rule.Nothing);
+        }
+        foreach (var file in Files(place.Sessions).Where(file => DateTime.UtcNow - File.GetLastWriteTimeUtc(file) > SessionsKept))
+            Delete(file);
+        return null;
+    }
+
+    static string[] Files(string folder) => Edge.Guard(() => Directory.GetFiles(folder, "*.json"), []);
+
+    /// <summary>
+    /// 清掉舊版的知識和資料：資料資料夾（名字是 ssot- 開頭的才算）裡除了這一版的 kb/ 都刪，再刪掉更早的版本用過的資料夾；
+    /// 刪不掉的（被別的程式開著）下次開對話再刪
+    /// </summary>
+    void RemoveFormer()
+    {
+        var ours = Folder.Name(place.Data).StartsWith("ssot-", StringComparison.Ordinal);
+        var parent = Path.GetDirectoryName(Folder.Trimmed(place.Data)) + "";
+        var entries = Edge.Guard(() => Directory.GetFileSystemEntries(place.Data), [])
+            .Concat(FormerFolders.Where(_ => parent.Length > 0).Select(name => Path.Combine(parent, name)))
+            .Where(entry => ours & !Folder.Same(entry, place.Kb) & !Folder.Same(entry, place.Data));
+        foreach (var entry in entries)
+            Delete(entry);
+    }
+
+    /// <summary>使用者送出一句話：記下他自己打的字（貼上的、引用的不算），讀改檔時拿來查知識</summary>
+    string? Said(JsonObject payload, string id)
+    {
+        var session = Session.Read(place, id);
+        session.Prompt = Words.OwnWords(Json.Text(payload, "prompt"));
+        session.Project = Rule.First(session.Project, Json.Text(payload, "cwd"));
+        session.Write(place, id);
+        return null;
+    }
+
+    /// <summary>Claude 讀檔、改檔之前：用使用者最後一句話和這個檔名查整個知識庫，照規則挑出要給的；這段對話給過、之後沒改過的不再給</summary>
+    string? BeforeFile(JsonObject payload, string id)
+    {
+        var input = Json.Field(payload, "tool_input");
+        var file = Rule.First(Json.Text(input, "file_path"), Json.Text(input, "notebook_path"));
+        var session = Session.Read(place, id);
+        var book = Store.ReadOrEmpty(place);
+        var query = (session.Prompt + "\n" + Folder.Name(file)).Trim();
+        var asked = FileTools.Contains(Json.Text(payload, "tool_name")) & (book.Items.Count > 0) & (query.Length > 0);
+        return Rule.Pick(asked, () => Give(book, query, session, id), () => null);
+    }
+
+    string? Give(Book book, string query, Session session, string id)
+    {
+        var settings = tuning();
+        var model = bert();
+        foreach (var item in book.Items.Where(item => item.Vector.Length == 0))
+            item.Vector = model.Embed(item.Searchable, settings.ItemLength);
+        var vector = model.Embed(settings.Prefix + query, settings.QueryLength);
+        var picked = Search.Pick(Search.Rank(book.Items, query, vector, settings), settings)
+            .Select(scored => scored.Item)
+            .Where(item => session.Given.GetValueOrDefault(item.Id) != item.Updated)
+            .ToList();
+        foreach (var item in picked)
+            session.Given[item.Id] = item.Updated;
+        session.Write(place, id);
+        return Rule.Pick<string?>(picked.Count > 0, () => Json.Line(new JsonObject
+        {
+            ["hookSpecificOutput"] = new JsonObject { ["hookEventName"] = "PreToolUse", ["additionalContext"] = Render(picked) },
+        }), () => null);
+    }
+
+    /// <summary>交給 Claude 的知識：每條整條（編號、專案、知識名稱、知識目的、內容），附註以現在的為準</summary>
+    public static string Render(IEnumerable<Item> items) =>
+        "<ssot-knowledge>\nssot 知識庫裡跟這一步有關的知識（從之前的對話整理出來；跟現在的程式或使用者剛說的不一致時，以現在的為準）：\n\n" +
+        string.Join("\n\n", items.Select(item => item.Render())) + "\n</ssot-knowledge>";
+
+    /// <summary>對話快被壓縮、對話結束：記下對話檔在哪，在背景整理（hook 不等它）；沒給對話檔就不整理</summary>
+    string? Organize(JsonObject payload, string id)
+    {
+        var transcript = Json.Text(payload, "transcript_path");
+        Rule.Pick(transcript.Length > 0, () =>
+        {
+            var job = Rule.Or(Job.Read(place, id), new Job());
+            job.Transcript = transcript;
+            job.Project = Rule.First(job.Project, Session.Read(place, id).Project, Json.Text(payload, "cwd"));
+            job.Write(place, id);
+            spawn(["organize", id]);
+        }, Rule.Nothing);
+        return null;
+    }
+
+    /// <summary>刪一個檔或資料夾；不存在、刪不掉就算了</summary>
+    static void Delete(string path)
+    {
+        Edge.Guard(() => Directory.Delete(path, true));
+        Edge.Guard(() => File.Delete(path));
+    }
+}

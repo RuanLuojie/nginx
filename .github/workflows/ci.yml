@@ -1,6 +1,7 @@
 # 推上 dev：先測試（外掛的單元測試、宣告檔格式），沒過就停在這裡，release 不動。
-# 同時每個平台在自己的機器上編 wei 自帶的 PostgreSQL 加 pgvector（tools/runtime/postgres.sh、postgres.ps1，版本在 postgres.json）。
-# 測過了，挑出要發布的檔、放進 wei 自帶的 Python（tools/runtime/build.sh）和每個平台的 PostgreSQL，照 tools/runtime/runtime.json 每個平台開一台機器跑 wei 的每一個 hook；
+# 同時每個平台在自己的機器上編 ssot 的程式（C#，NativeAOT）。
+# 測過了，挑出要發布的檔、放進 wei 自帶的 Python（tools/runtime/build.sh）、ssot 每個平台的程式和向量模型（tools/ssot/model.sh），
+# 照 tools/runtime/runtime.json 每個平台開一台機器跑 wei 的每一個 hook、ssot 的檢查（tools/ssot/check.js）；
 # 有一個平台不過，release 不動。都過了，看每個外掛跟現在的 release 比：
 #   - 有外掛的檔改了、version 也升了（或 release 上還沒有這個外掛）→ 把使用者用得到的檔（tools/release.sh 挑出）寫成 release 分支，就是發布；
 #     release 只放這一版，不留歷史。
@@ -32,10 +33,10 @@ jobs:
         shell: bash
         run: echo "list=$(node -p "JSON.stringify(require('./tools/runtime/runtime.json').platforms)")" >> "$GITHUB_OUTPUT"
 
-  # wei 自帶的 PostgreSQL 加 pgvector：每個平台在自己的機器上編（tools/runtime/postgres.sh、Windows 用 postgres.ps1），編好打成 tar 交給打包
-  # （tar 才留得住執行權限）；postgres.json 和兩支腳本沒改就用上次編好的，不重編
-  postgres:
-    name: PostgreSQL ${{ matrix.platform.name }}
+  # ssot 的程式（plugins/ssot/src/Ssot）：每個平台在自己的機器上編成直接能跑的一支（NativeAOT），打成 tar 交給打包（tar 才留得住執行權限）；
+  # 原始碼沒改就用上次編好的
+  ssot:
+    name: ssot ${{ matrix.platform.name }}
     needs: platforms
     strategy:
       fail-fast: false
@@ -48,37 +49,49 @@ jobs:
       - id: cache
         uses: actions/cache@v4
         with:
-          path: postgres.tar.gz
-          key: postgres-${{ matrix.platform.name }}-${{ hashFiles('tools/runtime/postgres.*') }}
+          path: ssot.tar.gz
+          key: ssot-${{ matrix.platform.name }}-${{ hashFiles('plugins/ssot/src/**') }}
 
+      - uses: actions/setup-dotnet@v4
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && !matrix.platform.container }}
+        with:
+          dotnet-version: '10.0.x'
+
+      # Windows 的 NativeAOT 用 vswhere 找 Visual Studio 的連結器
       - name: 編（Windows）
         if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.name == 'windows-x64' }}
-        shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/runtime/postgres.ps1 "$env:RUNNER_TEMP\postgres"
+        shell: bash
+        run: |
+          export PATH="$PATH:/c/Program Files (x86)/Microsoft Visual Studio/Installer"
+          dotnet publish plugins/ssot/src/Ssot -c Release -r ${{ matrix.platform.rid }} -o "$RUNNER_TEMP/build"
+          mkdir -p "$RUNNER_TEMP/ssot" && cp "$RUNNER_TEMP/build/ssot.exe" "$RUNNER_TEMP/ssot/"
 
       - name: 編（macOS、Linux）
         if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.name != 'windows-x64' && !matrix.platform.container }}
         shell: bash
-        run: sh tools/runtime/postgres.sh "$RUNNER_TEMP/postgres"
+        run: |
+          if [ "$(uname -s)" = Linux ]; then sudo apt-get install -y -qq clang zlib1g-dev > /dev/null; fi
+          dotnet publish plugins/ssot/src/Ssot -c Release -r ${{ matrix.platform.rid }} -o "$RUNNER_TEMP/build"
+          mkdir -p "$RUNNER_TEMP/ssot" && cp "$RUNNER_TEMP/build/ssot" "$RUNNER_TEMP/ssot/"
 
-      # Alpine（musl）在容器裡編；PG 不讓 root 開，用一般使用者跑，腳本最後才做得了自我檢查
+      # Alpine（musl）用微軟的 .NET SDK Alpine 映像在容器裡編
       - name: 編（容器）
         if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.container }}
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/postgres"
-          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/postgres:/out" "${{ matrix.platform.container }}" sh -c \
-            'apk add -q sudo && adduser -D build && echo "build ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/build && chown build /out && su build -c "sh /repo/tools/runtime/postgres.sh /out"'
+          mkdir -p "$RUNNER_TEMP/ssot"
+          docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/ssot:/out" mcr.microsoft.com/dotnet/sdk:10.0-alpine sh -c \
+            'apk add -q clang build-base zlib-dev && dotnet publish /repo/plugins/ssot/src/Ssot -c Release -r ${{ matrix.platform.rid }} -o /tmp/build && cp /tmp/build/ssot /out/'
 
       - name: 打成 tar
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         shell: bash
-        run: tar -czf postgres.tar.gz -C "$RUNNER_TEMP/postgres" .
+        run: tar -czf ssot.tar.gz -C "$RUNNER_TEMP/ssot" .
 
       - uses: actions/upload-artifact@v4
         with:
-          name: postgres-${{ matrix.platform.name }}
-          path: postgres.tar.gz
+          name: ssot-${{ matrix.platform.name }}
+          path: ssot.tar.gz
           retention-days: 7
 
   test:
@@ -87,15 +100,34 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # 每個外掛的 tests/ 各跑一次；一個失敗整個就失敗
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # ssot 的測試要向量模型（tools/ssot/model.json 沒改就用上次下載的）
+      - uses: actions/cache@v4
+        with:
+          path: plugins/ssot/model/model.safetensors
+          key: ssot-model-${{ hashFiles('tools/ssot/model.json') }}
+
+      - name: 放進 ssot 的向量模型
+        shell: bash
+        run: bash tools/ssot/model.sh plugins/ssot
+
+      # 每個外掛的 tests/ 各跑一次：有 test_*.py 的用 Python 跑，有 .csproj 的用 dotnet 跑；一個失敗整個就失敗
       - name: 單元測試
         shell: bash
         run: |
           for plugin in plugins/*/; do
             [ -d "${plugin}tests" ] || continue
             echo "::group::${plugin}"
-            docker run --rm -v "$PWD:/repo" -w /repo python:3-alpine \
-              python -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
+            if ls "${plugin}tests"/test_*.py > /dev/null 2>&1; then
+              docker run --rm -v "$PWD:/repo" -w /repo python:3-alpine \
+                python -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
+            fi
+            if ls "${plugin}tests"/*.csproj > /dev/null 2>&1; then
+              dotnet run --project "${plugin}tests" -c Release
+            fi
             echo "::endgroup::"
           done
 
@@ -125,7 +157,7 @@ jobs:
   # git 也會留住 macOS、Linux 的 runtime/python 要的執行權限（GitHub 的成品上傳會弄丟）
   build:
     name: 打包
-    needs: [test, postgres]
+    needs: [test, ssot]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -134,32 +166,47 @@ jobs:
         shell: bash
         run: |
           bash tools/release.sh "$RUNNER_TEMP/release"
-          if find "$RUNNER_TEMP/release" \( -name tests -o -name PLAN.md \) | grep -q .; then
-            echo "::error::release 裡帶了 tests/ 或 PLAN.md"
+          if find "$RUNNER_TEMP/release" \( -name tests -o -name PLAN.md -o -path '*/plugins/*/src' \) | grep -q .; then
+            echo "::error::release 裡帶了 tests/、src/ 或 PLAN.md"
             exit 1
           fi
 
-      - name: 放進 wei 自帶的 Python
+      - uses: actions/cache@v4
+        with:
+          path: plugins/ssot/model/model.safetensors
+          key: ssot-model-${{ hashFiles('tools/ssot/model.json') }}
+
+      # ssot 的向量模型：下載（或用快取）、比對 SHA-256，放進 <外掛資料夾>/model/
+      - name: 放進 ssot 的向量模型
         shell: bash
-        run: bash tools/runtime/build.sh "$RUNNER_TEMP/release/plugins/wei"
+        run: |
+          bash tools/ssot/model.sh plugins/ssot
+          cp plugins/ssot/model/model.safetensors "$RUNNER_TEMP/release/plugins/ssot/model/"
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: postgres-*
-          path: ${{ runner.temp }}/postgres
+          pattern: ssot-*
+          path: ${{ runner.temp }}/ssot
 
-      # 每個平台編好的 PostgreSQL 放進 <外掛資料夾>/runtime/postgres/<平台名>/
-      - name: 放進 wei 自帶的 PostgreSQL
+      # ssot 每個平台的程式：windows-x64 放 <外掛資料夾>/bin/ssot.exe（Claude Code 在 Windows 會找到它），其他放 <外掛資料夾>/bin/<平台名>/ssot（bin/ssot 選）
+      - name: 放進 ssot 的程式
         shell: bash
         run: |
-          for archive in "$RUNNER_TEMP"/postgres/postgres-*/postgres.tar.gz; do
-            name=$(basename "$(dirname "$archive")"); name=${name#postgres-}
-            dest="$RUNNER_TEMP/release/plugins/wei/runtime/postgres/$name"
+          for archive in "$RUNNER_TEMP"/ssot/ssot-*/ssot.tar.gz; do
+            name=$(basename "$(dirname "$archive")"); name=${name#ssot-}
+            case "$name" in
+              windows-x64) dest="$RUNNER_TEMP/release/plugins/ssot/bin" ;;
+              *) dest="$RUNNER_TEMP/release/plugins/ssot/bin/$name" ;;
+            esac
             mkdir -p "$dest"
             tar -xzf "$archive" -C "$dest"
             echo "$name：$(du -sh "$dest" | cut -f1)"
           done
-          echo "PostgreSQL 合計：$(du -sh "$RUNNER_TEMP/release/plugins/wei/runtime/postgres" | cut -f1)"
+          echo "ssot 合計：$(du -sh "$RUNNER_TEMP/release/plugins/ssot" | cut -f1)"
+
+      - name: 放進 wei 自帶的 Python
+        shell: bash
+        run: bash tools/runtime/build.sh "$RUNNER_TEMP/release/plugins/wei"
 
       - name: 打包
         shell: bash
@@ -212,14 +259,26 @@ jobs:
         shell: bash
         run: python tools/runtime/check.py "$RUNNER_TEMP/release/plugins/wei" "${{ matrix.platform.name }}"
 
-      # Alpine（musl）在容器裡跑；容器裡另外裝一份 Python 只用來跑檢查，wei 用的還是自帶的那一份；
-      # 用一般使用者跑，因為 wei 自帶的 PostgreSQL 不讓 root 開
+      # Alpine（musl）在容器裡跑；容器裡另外裝一份 Python 只用來跑檢查，wei 用的還是自帶的那一份
       - name: 跑 wei 的每一個 hook（容器）
         if: ${{ matrix.platform.container }}
         shell: bash
         run: |
           docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/release:/release" -w /repo "${{ matrix.platform.container }}" \
-            sh -c 'apk add -q python3 && adduser -D check && su check -c "python3 tools/runtime/check.py /release/plugins/wei ${{ matrix.platform.name }}"'
+            sh -c 'apk add -q python3 && python3 tools/runtime/check.py /release/plugins/wei "${{ matrix.platform.name }}"'
+
+      # ssot：這個平台的程式算得出跟 Hugging Face 一樣的向量、每一個 hook 和查某一條的工具都跑得起來
+      - name: 檢查 ssot
+        if: ${{ !matrix.platform.container }}
+        shell: bash
+        run: node tools/ssot/check.js "$RUNNER_TEMP/release/plugins/ssot" "${{ matrix.platform.name }}"
+
+      - name: 檢查 ssot（容器）
+        if: ${{ matrix.platform.container }}
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/release:/release" -w /repo "${{ matrix.platform.container }}" \
+            sh -c 'apk add -q nodejs && node tools/ssot/check.js /release/plugins/ssot ${{ matrix.platform.name }}'
 
   release:
     name: 發布
@@ -286,3 +345,11 @@ jobs:
           git add -A
           git commit -q -m "dev ${GITHUB_SHA::7}"
           git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" release
+          # 每一版留一份：每個外掛的這一版還沒有標籤（<外掛>-v<版本>）就標在這次的提交上；release 不留歷史，舊版靠標籤留著，退版（rollback.yml）從這裡拿
+          remote="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          for plugin in plugins/*/; do
+            tag="$(basename "$plugin")-v$(node -p "require('./${plugin}.claude-plugin/plugin.json').version")"
+            if [ -z "$(git ls-remote --tags "$remote" "refs/tags/$tag")" ]; then
+              git tag "$tag" && git push -q "$remote" "refs/tags/$tag" && echo "留一份：$tag"
+            fi
+          done

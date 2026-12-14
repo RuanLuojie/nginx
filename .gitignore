@@ -3,3 +3,11 @@ out/
 data/
 /PLAN.md
 /plugins/*/PLAN.md
+# ssot：每個平台編好的程式、模型權重由發布時放進去（CI），不進 git；C# 編出來的暫存
+/plugins/ssot/bin/*/
+/plugins/ssot/bin/ssot.exe
+/plugins/ssot/model/model.safetensors
+/plugins/*/src/*/bin/
+/plugins/*/src/*/obj/
+/plugins/*/tests/bin/
+/plugins/*/tests/obj/

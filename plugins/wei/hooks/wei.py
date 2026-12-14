@@ -1,14 +1,12 @@
 # wei 的 hook：開對話時把 rules/ 底下每一條規則的原文交給父 AI（主對話的 Claude），並清掉舊版留下的東西。
-# 交出去的每一樣東西（回覆、PLAN）都先由父 AI 自己照對撞規則撞過（wei 不開子 AI，太耗額度）：
+# 交出去的每一樣東西（回覆、PLAN）都先由父 AI 自己撞過（wei 不開子 AI，太耗額度）：
 # 父 AI 每次要回覆，先用 Write 把要回的字寫進草稿檔；寫好時（PostToolUse）程式拿草稿寫材料檔、刪掉草稿、記下這一句話撞過了，提醒父 AI 讀材料自己撞。
 # 父 AI 要結束回覆（Stop）時，這一句話還沒存過草稿就擋下；照撞的結果改好的定稿不再撞第二次。
 # 父 AI 存好 PLAN.md，程式就寫那一份的材料（附上這一句話改之前的 PLAN），提醒父 AI 自己撞；這一句話還沒寫 PLAN，就不讓 AI 改對話資料夾底下的檔。
 # 文本風格：只有使用者打 `/wei:style` 的那一句（和它的下一句，讓他可以直接在對話裡回答存進哪個風格）才能寫入、刪除風格資料夾；
 # 其他時候 Claude 和子 AI 碰到風格資料夾的寫入、刪除，程式擋下；風格資料夾有變動就重新產生一覽頁 styles.html。
-# 資料庫：wei 自帶的 PostgreSQL 加 pgvector（runtime/postgres/<平台名>/），資料放在 Claude Code 給 wei 的資料夾；用到時才建、才開（database()），
-# 只開本機的 socket、不開網路埠；每段對話開始時記一筆，最後一段對話關掉時關掉資料庫。
-# 規則：不用 if、三元、try、match、and/or；一個判斷寫成一張表。外部依賴（輸入的 JSON、檔案、PG 的程式）只在「邊界」那一段處理。
-import contextlib, functools, html, itertools, json, os, pathlib, re, shutil, subprocess, sys, time
+# 規則：不用 if、三元、try、match、and/or；一個判斷寫成一張表。外部依賴（輸入的 JSON、檔案）只在「邊界」那一段處理。
+import contextlib, functools, html, itertools, json, os, pathlib, re, shutil, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 TEXT = json.loads((HERE.parent / 'text' / 'wei.json').read_text(encoding='utf-8'))
@@ -21,9 +19,6 @@ TURNS = DATA / TEXT['turns_dir']
 MATERIALS = DATA / TEXT['materials_dir']
 DRAFTS = DATA / TEXT['drafts_dir']
 PLANS = DATA / TEXT['plans_dir']
-SESSIONS = DATA / TEXT['sessions_dir']
-DATABASE = DATA / TEXT['database_dir']
-CPUS = {'x86_64': 'x64', 'amd64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}
 WRITE_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
 PLAN_TOOLS = ('Write', 'Edit', 'MultiEdit')
 CHANGE_TOOLS = WRITE_TOOLS + ('Bash', 'PowerShell')
@@ -109,7 +104,7 @@ def save_turn(session, turn):
 
 
 def plan_record(session):
-    # 這段對話每一份撞過的 PLAN：{PLAN 的路徑（小寫、正斜線）: [存的時候的路徑]}；0.6.0 記的後面多一格內容的 sha256，用不到，不讀
+    # 這段對話每一份讀過、撞過的 PLAN：{PLAN 的路徑（小寫、正斜線）: [存的時候的路徑]}；0.6.0 記的後面多一格內容的 sha256，用不到，不讀
     # <remarks>外部依賴缺陷：檔案不在、讀不到時丟 OSError；內容壞掉時丟 ValueError、TypeError、AttributeError、IndexError；都當成還沒撞過任何 PLAN，改檔照樣擋</remarks>
     with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, IndexError):
         return {str(key): [str(value[0])] for key, value in dict(json.loads((PLANS / (session + '.json')).read_text(encoding='utf-8'))).items()}
@@ -124,7 +119,7 @@ def save_plan_record(session, record):
 
 
 def write_material(path, text):
-    # <remarks>外部依賴缺陷：寫不進去時丟 OSError；寫不進去的話，父 AI 用 Read 讀會看到沒有這個檔，照對撞規則用它手上的草稿、PLAN 自己撞</remarks>
+    # <remarks>外部依賴缺陷：寫不進去時丟 OSError；寫不進去的話，父 AI 用 Read 讀會看到沒有這個檔，用它手上的草稿、PLAN 自己撞</remarks>
     with contextlib.suppress(OSError):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
@@ -157,63 +152,6 @@ def remove(path):
         pathlib.Path(path).unlink(missing_ok=True)
 
 
-def run_program(args, seconds):
-    # 跑 PG 的一支程式、等它做完：(結束碼, 印出的結果, 印出的錯誤和提示)；Windows 上不跳出黑色視窗
-    # <remarks>外部依賴缺陷：程式不在、不能執行時丟 OSError；超過時限丟 subprocess.TimeoutExpired；都當成失敗，結束碼 -1</remarks>
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        done = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds, creationflags=QUIET)
-        return done.returncode, done.stdout.decode('utf-8', 'replace').strip(), done.stderr.decode('utf-8', 'replace').strip()
-    return -1, '', ''
-
-
-def spawn(args, flags):
-    # 開 pg_ctl start（它開出一直跑的伺服器）：不接這裡的輸入輸出，接了的話伺服器會一直佔著，叫 hook 的 Claude Code 就一直等；
-    # 自己一個工作階段（Windows 是脫離 Claude Code 的工作群組），hook 結束時不會被一起關掉
-    # <remarks>外部依賴缺陷：程式不在時丟 OSError；Windows 上 Claude Code 不讓子程序脫離它的工作群組時也丟 OSError，換下一組旗標再開</remarks>
-    with contextlib.suppress(OSError):
-        return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags, start_new_session=True)
-    return None
-
-
-def wait(process, seconds):
-    # <remarks>外部依賴缺陷：超過時限丟 subprocess.TimeoutExpired；當成沒開好，結束碼 -1</remarks>
-    with contextlib.suppress(subprocess.SubprocessError):
-        return process.wait(seconds)
-    return -1
-
-
-def write_settings(folder):
-    # 新建的資料庫加上 wei 的設定，交回寫好了沒
-    # <remarks>外部依賴缺陷：寫不進去時丟 OSError；沒寫上的話伺服器照預設會開網路埠，所以當成沒建好</remarks>
-    with contextlib.suppress(OSError):
-        with open(folder / 'postgresql.conf', 'a', encoding='utf-8') as conf:
-            conf.write('\n' + fill('\n'.join(TEXT['database_settings']), folder=DATABASE.as_posix().replace("'", "''")) + '\n')
-        return True
-    return False
-
-
-def rename(source, target):
-    # <remarks>外部依賴缺陷：目標已經在（別段對話同時建好了）、沒權限時丟 OSError；用已經在的那一份</remarks>
-    with contextlib.suppress(OSError):
-        source.rename(target)
-
-
-def join_session(session):
-    # 記下這段對話開著
-    # <remarks>外部依賴缺陷：寫不進去時丟 OSError；沒記到的話，別段對話關掉時可能先把資料庫關了，這段對話下次要用時再開</remarks>
-    with contextlib.suppress(OSError):
-        SESSIONS.mkdir(parents=True, exist_ok=True)
-        (SESSIONS / session).touch()
-
-
-def open_sessions():
-    # 還開著的每一段對話
-    # <remarks>外部依賴缺陷：資料夾不在、讀不到時丟 OSError；當成沒有開著的對話</remarks>
-    with contextlib.suppress(OSError):
-        return list(SESSIONS.iterdir())
-    return []
-
-
 def rule_files():
     # 外掛裡 rules/ 底下的每一條規則，一條一個檔，照檔名排（規則之間不分先後，排序只是讓每次交出去的一樣）
     return sorted((HERE.parent / TEXT['rules_dir']).glob('*.md'))
@@ -227,73 +165,13 @@ def rule_texts():
 def clean_old():
     # stress 留下的（家目錄的 .stress-runs/、Claude Code 給 stress 放資料的那幾個資料夾）都是舊流程的資料，wei 用不到，清掉；
     # wei 0.3.0 在自己資料夾留下的檔（reminded.json）0.4.0 起用不到，也刪掉；/wei:run 拿掉後，放它材料的資料夾（runs）也刪掉；
+    # 0.8.0 自帶資料庫時留下的資料夾（sessions、postgres）也刪掉；
     # 只清這幾個名字，別的外掛的資料不碰；沒有就不做事，所以每次開對話都可以重做。rmtree 加 ignore_errors 不丟例外
     homes = [pathlib.Path.home() / name for name in TEXT['old_homes']]
     data = [DATA.parent / name for name in TEXT['old_data']]
     [shutil.rmtree(path, ignore_errors=True) for path in homes + data]
     [remove(DATA / name) for name in TEXT['old_files']]
     [shutil.rmtree(DATA / name, ignore_errors=True) for name in TEXT['old_dirs']]
-
-
-# ---- 資料庫 ----
-
-def unix_platform():
-    # macOS、Linux 是哪個平台：跟 runtime/python 選 Python 的判斷一樣
-    machine = os.uname().machine
-    cpu = CPUS.get(machine.lower(), machine)
-    libc = {True: 'musl', False: 'glibc'}[any(pathlib.Path('/lib').glob('ld-musl-*'))]
-    return {'darwin': 'mac-' + cpu}.get(sys.platform, 'linux-' + libc + '-' + cpu)
-
-
-# 這台的平台名（照 tools/runtime/runtime.json）和 wei 帶的那一份 PostgreSQL
-PLATFORM = {'win32': lambda: 'windows-x64'}.get(sys.platform, unix_platform)()
-POSTGRES = HERE.parent / 'runtime' / 'postgres' / PLATFORM
-# Windows：跑一般的程式不跳出視窗（CREATE_NO_WINDOW）；開伺服器先試脫離工作群組（DETACHED_PROCESS、CREATE_NEW_PROCESS_GROUP、
-# CREATE_BREAKAWAY_FROM_JOB），Claude Code 不准就不脫離再開一次；其他系統不帶旗標
-QUIET = {'win32': 0x08000000}.get(sys.platform, 0)
-START_FLAGS = {'win32': [0x01000208, 0x00000208]}.get(sys.platform, [0])
-
-
-def program(name):
-    return str(POSTGRES / 'bin' / (name + {'win32': '.exe'}.get(sys.platform, '')))
-
-
-def create_database():
-    # 第一次用：在旁邊的暫存資料夾建好、加上設定，再改名成資料庫資料夾；建到一半當掉的不會被當成建好，兩段對話同時建也只有一份改名成功
-    temp = DATABASE.with_name(DATABASE.name + '-' + str(os.getpid()))
-    shutil.rmtree(temp, ignore_errors=True)
-    code = run_program([program('initdb'), '-D', str(temp), '-U', 'wei', '-A', 'trust', '-E', 'UTF8', '--no-locale', '--no-instructions'], 120)[0]
-    written = {0: lambda: write_settings(temp)}.get(code, lambda: False)()
-    {True: lambda: rename(temp, DATABASE), False: dict}[written]()
-    shutil.rmtree(temp, ignore_errors=True)
-
-
-def running():
-    return run_program([program('pg_ctl'), 'status', '-D', str(DATABASE)], 10)[0] == 0
-
-
-def start_database():
-    # pg_ctl 等伺服器開好才結束（-w），最多等 60 秒
-    args = [program('pg_ctl'), 'start', '-D', str(DATABASE), '-l', str(DATABASE / TEXT['database_log']), '-w', '-t', '60']
-    process = next(filter(None, (spawn(args, flags) for flags in START_FLAGS)), None)
-    {True: lambda: wait(process, 70), False: dict}[process is not None]()
-
-
-def database():
-    # 要用資料庫時叫這支：還沒建就建、沒開就開；交回開好了沒
-    {False: create_database}.get((DATABASE / 'PG_VERSION').exists(), dict)()
-    {False: start_database}.get(running(), dict)()
-    return running()
-
-
-def query(*statements):
-    # 在 wei 的資料庫跑 SQL，一句一個 -c，有一句錯就停：(結束碼, 查出的結果, 錯誤和提示)；從資料夾裡的 socket 連，不經過網路
-    args = [program('psql'), '-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-h', DATABASE.as_posix(), '-U', 'wei', '-d', 'postgres']
-    return run_program(args + [part for statement in statements for part in ('-c', statement)], 60)
-
-
-def stop_database():
-    {True: lambda: run_program([program('pg_ctl'), 'stop', '-D', str(DATABASE), '-m', 'fast', '-w', '-t', '20'], 25), False: dict}[running()]()
 
 
 # ---- 每種事件要給的東西 ----
@@ -460,8 +338,9 @@ def shared_text(event, turn):
 
 
 def material_text(event, turn, draft):
-    # 撞回覆的材料：東西本身是父 AI 這次的草稿，目的是回應使用者這一句話，用的人是使用者
-    return fill(TEXT['material'], reply=draft, prompt=turn['prompt'], shared=shared_text(event, turn))
+    # 撞回覆的材料：東西本身是父 AI 這次的草稿，目的是回應使用者這一句話；再附上這段對話讀過、寫過的每一份 PLAN 的路徑，父 AI 拿這一句話之後做的事去對 PLAN 寫的目的；用的人是使用者
+    plans = [value[0] for value in plan_record(str(event.get('session_id', ''))).values()]
+    return fill(TEXT['material'], reply=draft, prompt=turn['prompt'], plans=bullets(plans, TEXT['no_plans']), shared=shared_text(event, turn))
 
 
 def plan_material_text(event, turn, plan, before):
@@ -571,16 +450,27 @@ def changed_plans(cwd, since, record):
     return list(named.values())
 
 
+def note_plan_read(event):
+    # 父 AI 或子代理要用 Read 讀一份 PLAN.md：記進這段對話的 PLAN，跟寫過的一樣算手上有 PLAN；沒有這個檔的不記
+    target = target_of(event)
+    session = str(event.get('session_id', ''))
+    read = all([event.get('tool_name') == 'Read', is_plan(target), pathlib.Path(target).is_file()])
+    {True: lambda: save_plan_record(session, {**plan_record(session), key_of(target): [target]}), False: dict}[read]()
+
+
 def plan_first(event):
-    # 父 AI 或子代理要用 Write、Edit 改對話資料夾底下 PLAN.md 以外的檔：這一句話之後沒有一份 PLAN.md 改過，擋下，叫它先寫 PLAN
+    # 父 AI 或子代理要用 Write、Edit 改對話資料夾底下 PLAN.md 以外的檔：這段對話還沒讀過、寫過對話資料夾底下的任何一份 PLAN.md，擋下，叫它先讀 PLAN、沒有就先寫；
+    # 手上有 PLAN 之後，使用者再打幾句話都不用為了改檔再改一次 PLAN（那樣父 AI 會把做法硬寫進 PLAN，或回頭問使用者要一句話當依據）
     target = target_of(event)
     cwd = str(event.get('cwd', ''))
     session = str(event.get('session_id', ''))
     turn = load_turn(session)
     asked = all([event.get('tool_name') in WRITE_TOOLS, bool(cwd), under(target, pathlib.Path(cwd)), not under(target, DATA), not is_plan(target), 'time' in turn])
     def checked():
-        changed = changed_plans(cwd, turn['time'], plan_record(session))
-        return {True: lambda: deny(TEXT['plan_first_denied']), False: dict}[not changed]()
+        record = plan_record(session)
+        held = any(under(value[0], pathlib.Path(cwd)) for value in record.values())
+        changed = changed_plans(cwd, turn['time'], record)
+        return {True: dict, False: lambda: deny(TEXT['plan_first_denied'])}[any([held, bool(changed)])]()
     return {True: checked, False: dict}[asked]()
 
 
@@ -594,9 +484,10 @@ def own_file(event):
 
 
 def guard(event):
-    # 要改一份 PLAN 時先留下改之前的內容；碰到風格資料夾、又不是使用者打 `/wei:style` 的時候，擋下這個工具；
+    # 要改一份 PLAN 時先留下改之前的內容；要讀一份 PLAN 時記下讀過；碰到風格資料夾、又不是使用者打 `/wei:style` 的時候，擋下這個工具；
     # 寫 wei 要它寫的檔，直接放行、不跳權限詢問；不然看有沒有先寫 PLAN
     keep_before(event)
+    note_plan_read(event)
     block_style = all([event.get('tool_name') in CHANGE_TOOLS, touches_style(event), not style_allowed(event)])
     allowed = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow'}}
     rows = [(block_style, lambda: deny(TEXT['style_denied'])),
@@ -612,9 +503,8 @@ PART = int((sys.argv[1:] + ['0'])[0])
 def session_start(event):
     clean_old()
     make_data()
-    # 一覽頁只由第 0 份的 hook 重新產生一次、記下這段對話開著，其他幾份不重複做
+    # 一覽頁只由第 0 份的 hook 重新產生一次，其他幾份不重複做
     {0: refresh_style_page}.get(PART, dict)()
-    {0: lambda: join_session(str(event.get('session_id', '')))}.get(PART, dict)()
     mine = (parts(rule_texts(), str(event.get('session_id', ''))) + [''] * (PART + 1))[PART]
     return {True: lambda: told('SessionStart', mine), False: dict}[bool(mine)]()
 
@@ -633,11 +523,8 @@ def typed_sentence(event):
 
 
 def session_end(event):
-    # 對話關掉：清掉這段對話的暫存；這是最後一段開著的對話，就關掉資料庫
-    session = str(event.get('session_id', ''))
-    forget(session)
-    remove(SESSIONS / session)
-    {0: stop_database}.get(len(open_sessions()), dict)()
+    # 對話關掉：清掉這段對話的暫存
+    forget(str(event.get('session_id', '')))
     return {}
 
 

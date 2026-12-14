@@ -8,7 +8,8 @@
       "runner": "windows-2025",
       "os": "Windows",
       "versions": "11、Server 2025",
-      "arch": "x64"
+      "arch": "x64",
+      "rid": "win-x64"
     },
     {
       "name": "mac-arm64",
@@ -17,7 +18,8 @@
       "runner": "macos-26",
       "os": "macOS",
       "versions": "26",
-      "arch": "Apple 晶片"
+      "arch": "Apple 晶片",
+      "rid": "osx-arm64"
     },
     {
       "name": "mac-x64",
@@ -26,7 +28,8 @@
       "runner": "macos-26-intel",
       "os": "macOS",
       "versions": "26",
-      "arch": "Intel"
+      "arch": "Intel",
+      "rid": "osx-x64"
     },
     {
       "name": "linux-glibc-x64",
@@ -35,7 +38,8 @@
       "runner": "ubuntu-24.04",
       "os": "Ubuntu",
       "versions": "24.04",
-      "arch": "x64"
+      "arch": "x64",
+      "rid": "linux-x64"
     },
     {
       "name": "linux-glibc-arm64",
@@ -44,7 +48,8 @@
       "runner": "ubuntu-24.04-arm",
       "os": "Ubuntu",
       "versions": "24.04",
-      "arch": "ARM64"
+      "arch": "ARM64",
+      "rid": "linux-arm64"
     },
     {
       "name": "linux-musl-x64",
@@ -54,7 +59,8 @@
       "container": "alpine:3.20",
       "os": "Alpine Linux",
       "versions": "3.20",
-      "arch": "x64"
+      "arch": "x64",
+      "rid": "linux-musl-x64"
     },
     {
       "name": "linux-musl-arm64",
@@ -64,7 +70,8 @@
       "container": "alpine:3.20",
       "os": "Alpine Linux",
       "versions": "3.20",
-      "arch": "ARM64"
+      "arch": "ARM64",
+      "rid": "linux-musl-arm64"
     }
   ]
 }

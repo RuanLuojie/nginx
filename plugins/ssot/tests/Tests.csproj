@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ssot 的測試：在外掛資料夾跑 dotnet run 加上 tests 這個專案；模型（model/model.safetensors）不在時，對向量的那幾項跳過 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Tests</AssemblyName>
+    <RootNamespace>Ssot.Tests</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\src\Ssot\Ssot.csproj" />
+  </ItemGroup>
+
+</Project>
