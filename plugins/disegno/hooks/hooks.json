@@ -1,0 +1,17 @@
+{
+  "description": "disegno：開對話時（含對話壓縮後重開）交給 Claude 一段短短的指路：做畫面、修畫面之前先讀 rules/ 的規則和 library.html，路徑是絕對路徑；不交規則原文",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/disegno.py"],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
