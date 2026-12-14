@@ -68,5 +68,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -q -m "退版 $PLUGIN $VERSION（版本號 $NEXT）"
-          git push -q --force "$REMOTE" release
+          # 整包有幾百 MB：一次送完（預設會分段送，GitHub 中途回 408 斷線）；斷線就再送，最多 3 次
+          git config http.postBuffer 524288000
+          for attempt in 1 2 3; do
+            git push -q --force "$REMOTE" release && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 15
+          done
           git tag "$PLUGIN-v$NEXT" && git push -q "$REMOTE" "refs/tags/$PLUGIN-v$NEXT"

@@ -344,7 +344,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -q -m "dev ${GITHUB_SHA::7}"
-          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" release
+          # 整包有幾百 MB：一次送完（預設會分段送，GitHub 中途回 408 斷線）；斷線就再送，最多 3 次
+          git config http.postBuffer 524288000
+          for attempt in 1 2 3; do
+            git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" release && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 15
+          done
           # 每一版留一份：每個外掛的這一版還沒有標籤（<外掛>-v<版本>）就標在這次的提交上；release 不留歷史，舊版靠標籤留著，退版（rollback.yml）從這裡拿
           remote="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           for plugin in plugins/*/; do
