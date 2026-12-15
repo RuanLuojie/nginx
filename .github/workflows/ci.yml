@@ -301,34 +301,44 @@ jobs:
           test -f "$RUNNER_TEMP/release/.claude-plugin/marketplace.json" || { echo "::error::clone 下來的 release 是空的，不發布"; exit 1; }
           rm -rf "$RUNNER_TEMP/release/.git"
 
-      # 每個外掛跟現在的 release 比，決定這次發不發布（寫進 PUBLISH）
+      # 每個外掛決定這次發不發布（寫進 PUBLISH）：檔跟現在的 release 一樣就是沒有改；
+      # 有改的，version 要比 release 上現在的高，而且不能是這個外掛用過的號碼。
+      # 用過的號碼：每一版發布時留的標籤（<外掛>-v<版本>），加上開始留標籤之前發布過的（tools/used-versions.json）。
+      # 因為使用者電腦上會留著以前裝過的版本的資料夾，版本號一樣時 Claude Code 直接用那個舊資料夾，不下載新的
       - name: 比版本號
         shell: bash
         run: |
           git fetch -q --depth=1 origin release
           mkdir -p "$RUNNER_TEMP/current"
           git archive FETCH_HEAD | tar -xf - -C "$RUNNER_TEMP/current"
+          tags=$(git ls-remote --tags origin | sed "s#.*refs/tags/##")
           bumped=0
           blocked=0
           for plugin in "$RUNNER_TEMP"/release/plugins/*/; do
             name=$(basename "$plugin")
             current="$RUNNER_TEMP/current/plugins/$name"
             new=$(node -p "require('${plugin}.claude-plugin/plugin.json').version")
-            if [ ! -d "$current" ]; then
-              echo "$name：第一次發布 $new"
-              bumped=1
-              continue
-            fi
-            if diff -rq "$current" "$plugin" > /dev/null; then
+            if [ -d "$current" ] && diff -rq "$current" "$plugin" > /dev/null; then
               echo "$name：沒有改"
               continue
             fi
+            used=$(printf "%s\n" "$tags" | sed -n "s/^$name-v//p"; node -p "(require('./tools/used-versions.json')['$name'] || []).join('\n')")
+            if printf "%s\n" "$used" | grep -qxF "$new"; then
+              echo "::notice::$name 的 version（$new）以前用過，這次不發布；換一個沒用過的號碼"
+              blocked=1
+              continue
+            fi
+            if [ ! -d "$current" ]; then
+              echo "$name：release 上沒有，發布 $new"
+              bumped=1
+              continue
+            fi
             old=$(node -p "require('$current/.claude-plugin/plugin.json').version")
-            if [ "$old" != "$new" ] && [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)" = "$new" ]; then
+            if [ "$old" != "$new" ] && [ "$(printf "%s\n%s\n" "$old" "$new" | sort -V | tail -1)" = "$new" ]; then
               echo "$name：$old → $new"
               bumped=1
             else
-              echo "::notice::$name 的檔改了但 version 沒升（release 上是 $old，這次是 $new），這次不發布"
+              echo "::notice::$name 的檔改了，但 version（$new）沒有比 release 上的（$old）高，這次不發布"
               blocked=1
             fi
           done
