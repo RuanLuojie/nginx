@@ -26,4 +26,4 @@ case "$event" in
   *'"hook_event_name"'*'"SessionStart"'*) ;;
   *) exit 0 ;;
 esac
-printf '{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "wei 沒有啟動：wei 外掛自己帶的 Python 裡，沒有這台電腦能用的那一份（uname -s 是 %s，uname -m 是 %s），所以這次對話沒有 wei 的規則。請告訴使用者：wei 目前不支援這台電腦；不用自己裝 Python，可以把 uname -s、uname -m 這兩個值貼到 https://github.com/RuanLuojie/nginx/issues 回報。"}}\n' "$system" "$machine"
+printf '{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "wei 沒有啟動：wei 外掛自己帶的 Python 裡，沒有這台電腦能用的那一份（uname -s 是 %s，uname -m 是 %s），所以這次對話沒有 wei 的規則。請告訴使用者：wei 目前不支援這台電腦；不用自己裝 Python，可以把 uname -s、uname -m 這兩個值寄到 support@vaerontechnology.com 回報。"}}\n' "$system" "$machine"

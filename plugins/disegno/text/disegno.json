@@ -1,5 +1,22 @@
 {
   "rules_dir": "rules",
   "library": "library.html",
-  "pointer": "disegno：做畫面、修畫面之前（從規劃畫面就算，不等到寫檔），先把下面每一份規則讀完，再讀範本 library.html（讀原始碼，或用瀏覽器打開看），照著做；不做畫面的對話不用讀。\n\n規則寫的是觀念，範本是照觀念畫出來的一部分：碰到範本沒有的東西（沒畫過的元件、新的一種畫面），照規則的觀念推出來做，不因為沒有範本就不做或亂做。規則和範本對不上時以規則為準，並把範本改成跟規則一樣；範本裡正在並排給使用者選的項目不算對不上，選好之前照規則寫的做。\n\n規則：\n{{rules}}\n\n範本：{{library}}"
+  "read_dir": "read",
+  "read_keep_days": 30,
+  "screen_extensions": ["cshtml", "razor", "xaml", "axaml", "html", "htm", "css", "scss", "sass", "less", "vue", "svelte", "jsx", "tsx"],
+  "script_extensions": ["py", "js", "mjs", "ts", "ps1", "sh", "bat", "cmd"],
+  "shell_write_patterns": [
+    "(?<![\\w.\\-])(python3?|py|node|perl|ruby)(\\.exe)?(?![\\w.\\-])",
+    "(?<![\\w.\\-])sed\\s+(-\\w+\\s+)*-\\w*i",
+    "(?<![\\w.\\-])(tee|mv|cp|rm)(?![\\w.\\-])",
+    "(?<=\\s)>{1,2}\\s*[^\\s&|;<>]+\\s*<<",
+    "(?<![\\w.\\-])(Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Remove-Item|Rename-Item|New-Item)(?![\\w.\\-])"
+  ],
+  "temp_path_patterns": [
+    "scratchpad",
+    "[/\\\\]te?mp[/\\\\]",
+    "[$%]\\{?(env:)?te?mp(dir)?\\b"
+  ],
+  "pointer": "disegno：做畫面、修畫面之前（從規劃畫面就算，不等到寫檔），先用 Read 把下面每一份規則讀完，再用 Read 讀範本 library.html（要看畫出來的樣子，再用瀏覽器打開），照著做；不做畫面的對話不用讀。\n\n改畫面檔（例：.cshtml、.xaml、.html、樣式）就算修畫面，只改畫面讀資料的地方、沒動樣子也算；沒讀完就改畫面檔會被擋下。\n\n規則寫的是觀念，範本是照觀念畫出來的一部分：碰到範本沒有的東西（沒畫過的元件、新的一種畫面），照規則的觀念推出來做，不因為沒有範本就不做或亂做。規則和範本對不上時以規則為準，並把範本改成跟規則一樣；範本裡正在並排給使用者選的項目不算對不上，選好之前照規則寫的做。\n\n規則：\n{{rules}}\n\n範本：{{library}}",
+  "denied": "disegno：這個動作會改畫面檔，你還沒用 Read 讀完畫面規則和範本。先用 Read 讀完下面每一份，照規則做，再重做這個動作；只改畫面讀資料的地方、沒動樣子也一樣要讀。\n\n還沒讀的：\n{{missing}}"
 }

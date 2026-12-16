@@ -26,4 +26,4 @@ case "$event" in
   *'"hook_event_name"'*'"SessionStart"'*) ;;
   *) exit 0 ;;
 esac
-printf '{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "ssot 沒有啟動：ssot 外掛裡沒有這台電腦能用的程式（uname -s 是 %s，uname -m 是 %s），這次對話不收知識、不查知識。請告訴使用者：ssot 目前不支援這台電腦，可以把 uname -s、uname -m 這兩個值貼到 https://github.com/RuanLuojie/nginx/issues 回報。"}}\n' "$system" "$machine"
+printf '{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "ssot 沒有啟動：ssot 外掛裡沒有這台電腦能用的程式（uname -s 是 %s，uname -m 是 %s），這次對話不收知識、不查知識。請告訴使用者：ssot 目前不支援這台電腦，可以把 uname -s、uname -m 這兩個值寄到 support@vaerontechnology.com 回報。"}}\n' "$system" "$machine"
