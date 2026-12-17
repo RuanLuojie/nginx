@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Text;
 
 namespace Ssot;
@@ -70,13 +71,11 @@ internal static class Search
     /// <param name="tuning">參數</param>
     public static List<Scored> Rank(IReadOnlyList<Item> items, string query, float[] queryVector, Tuning tuning)
     {
-        var counts = items.ToDictionary(item => item.Id, item => Count(Words.Grams(item.Searchable)));
-        var documents = items.SelectMany(item => counts[item.Id].Keys).GroupBy(term => term).ToDictionary(group => group.Key, group => group.Count());
+        var counts = Counts(items);
+        var documents = Documents(counts);
         var total = Math.Max(1, items.Count);
         var average = items.Sum(item => counts[item.Id].Values.Sum()) / (double)total;
-        var terms = Words.Grams(query).Distinct()
-            .Where(term => documents.GetValueOrDefault(term) / (double)total / ((tuning.Chat.GetValueOrDefault(term) + 1) / (double)tuning.Sentences) >= tuning.Lift)
-            .ToList();
+        var terms = Meaningful(documents, total, query, tuning);
 
         var keyword = items.ToDictionary(item => item.Id, item =>
         {
@@ -109,6 +108,58 @@ internal static class Search
         var take = Enumerable.Range(1, tuning.Group).FirstOrDefault(at => scores[at - 1] - scores[at] >= tuning.Gap);
         return ranked.Take(take * Convert.ToInt32(scores[0] >= tuning.Top)).ToList();
     }
+
+    /// <summary>這句話有沒有講到事情：裡面有沒有一個有意義的詞（知識裡有、不是口頭語）；沒有就不給知識（例：「好」「先不要」「照這樣改」）</summary>
+    /// <param name="items">整個知識庫的知識</param>
+    /// <param name="sentence">使用者自己打的那句話</param>
+    /// <param name="tuning">參數</param>
+    public static bool HasTopic(IReadOnlyList<Item> items, string sentence, Tuning tuning) =>
+        Meaningful(Documents(Counts(items)), Math.Max(1, items.Count), sentence, tuning).Count > 0;
+
+    /// <summary>知識名稱至少幾個字，這句話講到才算；兩個字的名字多半是平常的詞（例：網站、部署、授權）</summary>
+    const int NamedLength = 3;
+
+    /// <summary>
+    /// 要比的知識：知道在做哪個專案時，只比那個專案的、共用的（專案空的），和這句話講到名字的（專案名稱或知識名稱）；
+    /// 還不知道是哪個專案（project 是空的）就每一條都比
+    /// </summary>
+    /// <param name="items">整個知識庫的知識</param>
+    /// <param name="project">這段對話正在做的專案</param>
+    /// <param name="sentence">使用者自己打的那句話</param>
+    public static List<Item> Candidates(IReadOnlyList<Item> items, string project, string sentence) =>
+        items.Where(item => (project.Length == 0) | (item.ProjectName.Length == 0)
+                | string.Equals(item.ProjectName, project, StringComparison.OrdinalIgnoreCase)
+                | Named(sentence, item.ProjectName) | Named(sentence, new[] { item.Name }.Where(name => name.Length >= NamedLength).FirstOrDefault("")))
+            .ToList();
+
+    /// <summary>
+    /// 一個檔在哪個專案：檔在對話開的資料夾底下，路徑裡第一段跟某個知識的專案名稱一樣的就是；
+    /// 不在對話開的資料夾底下（例：Claude 自己的草稿、外掛的檔）、路徑裡沒有專案名稱，就是空的
+    /// </summary>
+    /// <param name="file">要讀或改的檔</param>
+    /// <param name="folder">對話開在哪個資料夾</param>
+    /// <param name="items">整個知識庫的知識</param>
+    public static string ProjectOf(string file, string folder, IReadOnlyList<Item> items)
+    {
+        var projects = items.Select(item => item.ProjectName).Where(name => name.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return Folder.Parts(file).Where(_ => Folder.Under(file, folder)).Select(part => projects.FirstOrDefault(name => string.Equals(name, part, StringComparison.OrdinalIgnoreCase), "")).FirstOrDefault(name => name.Length > 0, "");
+    }
+
+    /// <summary>這句話有沒有講到這個名字：不分大小寫；英文數字的名字前後不能接著英文數字（例：ww 不算講到 wwwroot）；空的名字不算</summary>
+    static bool Named(string sentence, string name) =>
+        (name.Length > 0) & Regex.IsMatch(sentence, @"(?<![a-z0-9])" + Regex.Escape(name) + @"(?![a-z0-9])", RegexOptions.IgnoreCase);
+
+    /// <summary>有意義的詞：這段字裡的關鍵字，扣掉口頭語（在知識裡出現的比例，不到平常講話裡的 tuning.Lift 倍）</summary>
+    static List<string> Meaningful(Dictionary<string, int> documents, int total, string text, Tuning tuning) =>
+        Words.Grams(text).Distinct()
+            .Where(term => documents.GetValueOrDefault(term) / (double)total / ((tuning.Chat.GetValueOrDefault(term) + 1) / (double)tuning.Sentences) >= tuning.Lift)
+            .ToList();
+
+    static Dictionary<int, Dictionary<string, int>> Counts(IReadOnlyList<Item> items) => items.ToDictionary(item => item.Id, item => Count(Words.Grams(item.Searchable)));
+
+    /// <summary>每個詞出現在幾條知識裡</summary>
+    static Dictionary<string, int> Documents(Dictionary<int, Dictionary<string, int>> counts) =>
+        counts.Values.SelectMany(count => count.Keys).GroupBy(term => term).ToDictionary(group => group.Key, group => group.Count());
 
     static Dictionary<string, int> Count(List<string> grams) => grams.GroupBy(gram => gram).ToDictionary(group => group.Key, group => group.Count());
 }

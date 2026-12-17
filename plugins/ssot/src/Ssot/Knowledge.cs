@@ -18,6 +18,8 @@ internal sealed class Place(string plugin, string data)
 
     public string Knowledge => Path.Combine(Kb, "knowledge.json");
     public string Lock => Path.Combine(Kb, "knowledge.lock");
+    /// <summary>改對話紀錄（kb/sessions/）時拿的鎖：同時有好幾支 hook 在跑（例：一次讀好幾個檔）時，一支做完下一支才讀、才寫</summary>
+    public string SessionsLock => Path.Combine(Kb, "sessions.lock");
     public string Backups => Path.Combine(Kb, "backup");
     public string Sessions => Path.Combine(Kb, "sessions");
     public string Jobs => Path.Combine(Kb, "jobs");
@@ -133,6 +135,13 @@ internal static class Folder
 
     public static bool Same(string a, string b) => string.Equals(Trimmed(a), Trimmed(b), Comparison[OperatingSystem.IsWindows()]);
 
+    /// <summary>路徑的每一段（\ 和 / 都算分隔，空的不算）</summary>
+    public static string[] Parts(string path) => path.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>path 在 folder 底下（folder 是空的就不算）</summary>
+    public static bool Under(string path, string folder) =>
+        (Trimmed(folder).Length > 0) & Parts(path).Take(Parts(folder).Length).SequenceEqual(Parts(folder), StringComparer.FromComparison(Comparison[OperatingSystem.IsWindows()]));
+
     /// <summary>路徑最後一段（\ 和 / 都算分隔）</summary>
     public static string Name(string path)
     {
@@ -156,10 +165,13 @@ internal static class Store
     public static Book ReadOrEmpty(Place place) => new[] { Read(place) }.Where(book => book != null).Select(book => book!).FirstOrDefault(new Book());
 
     /// <summary>拿著知識庫的鎖做一件事（同時只有一支程式在改知識庫）；拿不到就等，最多等兩分鐘，還拿不到就照樣做</summary>
-    public static T Locked<T>(Place place, Func<T> work)
+    public static T Locked<T>(Place place, Func<T> work) => Held(place, place.Lock, 1200, 100, work);
+
+    /// <summary>拿著一個鎖檔做一件事；拿不到就等，最多試 times 次、每次等 pause 毫秒，還拿不到就照樣做</summary>
+    public static T Held<T>(Place place, string lockFile, int times, int pause, Func<T> work)
     {
         Directory.CreateDirectory(place.Kb);
-        using var held = Edge.Until(() => Edge.Guard(() => new FileStream(place.Lock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None), (FileStream?)null), 1200, 100);
+        using var held = Edge.Until(() => Edge.Guard(() => new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None), (FileStream?)null), times, pause);
         return work();
     }
 
@@ -181,10 +193,12 @@ internal static class Store
     public static string Now() => DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz");
 }
 
-/// <summary>一段對話的紀錄（kb/sessions/&lt;對話編號&gt;.json）：開在哪個資料夾、使用者最後一句話、給過哪幾條知識（編號 → 給的時候的更新時間）</summary>
+/// <summary>一段對話的紀錄（kb/sessions/&lt;對話編號&gt;.json）：開在哪個資料夾、上一次碰到的專案、使用者最後一句話、給過哪幾條知識（編號 → 給的時候的更新時間）</summary>
 internal sealed class Session
 {
     public string Project { get; set; } = "";
+    /// <summary>這段對話上一次讀改的檔在哪個專案（還不知道是空的）</summary>
+    public string Working { get; set; } = "";
     public string Prompt { get; set; } = "";
     public Dictionary<int, string> Given { get; set; } = [];
 
@@ -197,6 +211,7 @@ internal sealed class Session
         return new Session
         {
             Project = Json.Text(node, "project"),
+            Working = Json.Text(node, "working"),
             Prompt = Json.Text(node, "prompt"),
             Given = Json.Pairs(Json.Field(node, "given")).ToDictionary(pair => Edge.Guard(() => int.Parse(pair.Key), 0), pair => Json.Value(pair.Value, "")),
         };
@@ -208,7 +223,7 @@ internal sealed class Session
         var given = new JsonObject();
         foreach (var (item, updated) in Given)
             given[item.ToString()] = updated;
-        File.WriteAllText(PathOf(place, id), Json.Line(new JsonObject { ["project"] = Project, ["prompt"] = Prompt, ["given"] = given }), new UTF8Encoding(false));
+        File.WriteAllText(PathOf(place, id), Json.Line(new JsonObject { ["project"] = Project, ["working"] = Working, ["prompt"] = Prompt, ["given"] = given }), new UTF8Encoding(false));
     }
 
     /// <summary>對話編號拿來當檔名：只留英文字母、數字、- 和 _</summary>

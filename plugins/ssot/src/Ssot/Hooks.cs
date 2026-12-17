@@ -42,14 +42,18 @@ internal sealed class Hooks
         };
     }
 
-    /// <summary>處理一個 hook 事件；回要印給 Claude Code 的 JSON（沒有要交的是 null）；背景整理用的 claude 自己的對話（SSOT_INTERNAL=1）、沒有對話編號的不處理</summary>
+    /// <summary>
+    /// 處理一個 hook 事件；回要印給 Claude Code 的 JSON（沒有要交的是 null）；背景整理用的 claude 自己的對話（SSOT_INTERNAL=1）、沒有對話編號的不處理；
+    /// 拿著對話紀錄的鎖做，同時有好幾支 hook（例：一次讀好幾個檔）時一支做完下一支才讀、才寫，最多等 5 秒
+    /// </summary>
     /// <param name="payload">Claude Code 交來的事件</param>
     public string? Handle(JsonObject payload)
     {
         var id = Json.Text(payload, "session_id");
         var handled = (Environment.GetEnvironmentVariable("SSOT_INTERNAL") != "1") & (Session.SafeName(id).Length > 0);
         var name = Rule.Pick(handled, () => Json.Text(payload, "hook_event_name"), () => "");
-        return events.GetValueOrDefault(name, (_, _) => null)(payload, id);
+        var handle = events.GetValueOrDefault(name, (_, _) => null);
+        return Rule.Pick(events.ContainsKey(name), () => Store.Held(place, place.SessionsLock, 100, 50, () => handle(payload, id)), () => null);
     }
 
     /// <summary>開對話：清掉舊版留下的資料；記下這段對話開在哪個資料夾（被壓縮、清空後重新開始時，之前給過的知識要重新給）；補整理之前沒整理完的對話</summary>
@@ -102,26 +106,32 @@ internal sealed class Hooks
         return null;
     }
 
-    /// <summary>Claude 讀檔、改檔之前：用使用者最後一句話和這個檔名查整個知識庫，照規則挑出要給的；這段對話給過、之後沒改過的不再給</summary>
+    /// <summary>
+    /// Claude 讀檔、改檔之前：記下這個檔在哪個專案（不在專案裡的沿用上一次的）；使用者最後一句話有講到事情，
+    /// 就用這句話和這個檔名查這個專案的、共用的、這句話講到名字的知識，照規則挑出要給的；這段對話給過、之後沒改過的不再給
+    /// </summary>
     string? BeforeFile(JsonObject payload, string id)
     {
         var input = Json.Field(payload, "tool_input");
         var file = Rule.First(Json.Text(input, "file_path"), Json.Text(input, "notebook_path"));
         var session = Session.Read(place, id);
         var book = Store.ReadOrEmpty(place);
-        var query = (session.Prompt + "\n" + Folder.Name(file)).Trim();
-        var asked = FileTools.Contains(Json.Text(payload, "tool_name")) & (book.Items.Count > 0) & (query.Length > 0);
-        return Rule.Pick(asked, () => Give(book, query, session, id), () => null);
+        session.Working = Rule.First(Search.ProjectOf(file, session.Project, book.Items), session.Working);
+        session.Write(place, id);
+        var asked = FileTools.Contains(Json.Text(payload, "tool_name")) & Search.HasTopic(book.Items, session.Prompt, tuning());
+        return Rule.Pick(asked, () => Give(book, file, session, id), () => null);
     }
 
-    string? Give(Book book, string query, Session session, string id)
+    string? Give(Book book, string file, Session session, string id)
     {
         var settings = tuning();
         var model = bert();
-        foreach (var item in book.Items.Where(item => item.Vector.Length == 0))
+        var query = (session.Prompt + "\n" + Folder.Name(file)).Trim();
+        var candidates = Search.Candidates(book.Items, session.Working, session.Prompt);
+        foreach (var item in candidates.Where(item => item.Vector.Length == 0))
             item.Vector = model.Embed(item.Searchable, settings.ItemLength);
         var vector = model.Embed(settings.Prefix + query, settings.QueryLength);
-        var picked = Search.Pick(Search.Rank(book.Items, query, vector, settings), settings)
+        var picked = Search.Pick(Search.Rank(candidates, query, vector, settings), settings)
             .Select(scored => scored.Item)
             .Where(item => session.Given.GetValueOrDefault(item.Id) != item.Updated)
             .ToList();

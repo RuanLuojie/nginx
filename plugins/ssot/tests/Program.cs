@@ -31,6 +31,8 @@ internal static class Program
             ("背景 AI 的輸出", false, WriterOutput),
             ("hook：開對話清掉舊版的資料", false, StartRemovesFormer),
             ("hook：讀檔前給知識、給過不再給、改過再給", true, GiveBeforeFile),
+            ("專案：從讀改的檔判斷，只比這個專案的、共用的、講到名字的", false, ByProject),
+            ("hook：同時好幾支一起跑不出錯", false, ManyAtOnce),
             ("hook：壓縮前、結束時在背景整理", false, OrganizeOnCompact),
             ("查某一條：編號、名稱、找不到", false, McpTool),
             ("程式裡沒有 if、三元、switch、try、and／or", false, NoBranches),
@@ -371,6 +373,44 @@ internal static class Program
         Same(null, hooks.Handle(Event("PreToolUse", ",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}")), "不是讀改檔不給");
         hooks.Handle(Event("UserPromptSubmit", ",\"prompt\":\"好\""));
         Same(null, hooks.Handle(Event("PreToolUse", ",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"D:\\\\work\\\\app\\\\a.txt\"}")), "沒有重點的話不給");
+    }
+
+    static void ByProject()
+    {
+        var items = new List<Item> { Fake(1, "清機核對", "shop"), Fake(2, "清機", "pos"), Fake(3, "回覆", ""), Fake(4, "wei", "other"), Fake(5, "授權", "lic") };
+        Same("shop", Search.ProjectOf(@"D:\work\shop\src\Close.cs", @"D:\work", items), "檔在專案的資料夾裡");
+        Same("shop", Search.ProjectOf(@"D:\work\SHOP\a.cs", @"D:\work", items), "不分大小寫");
+        Same("", Search.ProjectOf(@"C:\Users\me\.claude\cache\shop\a.md", @"D:\work", items), "不在對話開的資料夾底下不算");
+        Same("", Search.ProjectOf(@"D:\work\tools\a.cs", @"D:\work", items), "路徑裡沒有專案名稱");
+        Same("1,3", string.Join(",", Search.Candidates(items, "shop", "清機要補送嗎").Select(item => item.Id)), "只比這個專案的、共用的");
+        Same("1,2,3", string.Join(",", Search.Candidates(items, "shop", "POS 那邊的清機呢").Select(item => item.Id)), "講到別的專案名稱也比");
+        Same("1,3,4", string.Join(",", Search.Candidates(items, "shop", "wei 的寫法").Select(item => item.Id)), "講到三個字以上的知識名稱也比");
+        Same("1,3", string.Join(",", Search.Candidates(items, "shop", "weird 的 wwwroot 底下要授權嗎").Select(item => item.Id)), "名字只是別的詞的一部分、兩個字的名字不算");
+        Same("1,2,3,4,5", string.Join(",", Search.Candidates(items, "", "清機").Select(item => item.Id)), "還不知道是哪個專案就每一條都比");
+
+        var place = TempPlace();
+        Directory.CreateDirectory(place.Kb);
+        File.WriteAllText(place.Knowledge, new Book { Items = items }.ToJsonText());
+        var hooks = Hooks(place);
+        var work = ",\"cwd\":\"D:\\\\work\"";
+        hooks.Handle(JsonNode.Parse("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"p1\",\"prompt\":\"好\"" + work + "}")!.AsObject());
+        hooks.Handle(JsonNode.Parse("{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"p1\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"D:\\\\work\\\\shop\\\\a.cs\"}" + work + "}")!.AsObject());
+        Same("shop", Session.Read(place, "p1").Working, "記下讀的檔在哪個專案");
+        hooks.Handle(JsonNode.Parse("{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"p1\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"C:\\\\temp\\\\draft.md\"}" + work + "}")!.AsObject());
+        Same("shop", Session.Read(place, "p1").Working, "讀專案外的檔沿用上一次的專案");
+    }
+
+    static void ManyAtOnce()
+    {
+        var place = TempPlace();
+        Directory.CreateDirectory(place.Kb);
+        File.WriteAllText(place.Knowledge, new Book().ToJsonText());
+        Parallel.For(0, 16, at =>
+        {
+            Hooks(place).Handle(Event("UserPromptSubmit", $",\"prompt\":\"第 {at} 句\""));
+            Hooks(place).Handle(Event("PreToolUse", ",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"D:\\\\work\\\\app\\\\a.cs\"}"));
+        });
+        Check(Session.Read(place, "s1").Prompt.StartsWith("第 "), "對話紀錄沒壞");
     }
 
     static void OrganizeOnCompact()
