@@ -8,7 +8,6 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const readline = require('readline');
 const { execFileSync } = require('child_process');
 
 const repo = path.resolve(__dirname, '..');
@@ -23,7 +22,8 @@ const plugins = market.plugins.map(({ name }) => {
   const [{ installPath, version, gitCommitSha }] = installed[`${name}@${market.name}`];
   const hooks = JSON.parse(fs.readFileSync(path.join(installPath, 'hooks', 'hooks.json'), 'utf8')).hooks;
   const running = JSON.parse(fs.readFileSync(path.join(installPath, 'text', 'running.json'), 'utf8')).dir;
-  const parts = hooks.UserPromptSubmit.reduce((count, group) => count + group.hooks.length, 0);
+  // 交規則的 hook：最後一個參數是第幾份（數字）；別的 hook（例：管 private 版本紀錄的）不交規則
+  const parts = hooks.UserPromptSubmit.flatMap(group => group.hooks).filter(hook => /^\d+$/.test(hook.args[hook.args.length - 1])).length;
   return { name, installPath, version, gitCommitSha, parts, marks: path.join(home, 'plugins', 'data', `${name}-${market.name}`, running) };
 });
 
@@ -51,38 +51,68 @@ function conversations() {
   }).filter(Boolean);
 }
 
-// 這段對話換到這一版之後的紀錄：第一則進來的訊息，和到那一則為止 hook 交給 Claude 的字
-async function after(session, since) {
+// 紀錄檔一行一筆，一筆一筆交出來。只照 \n 切：內容裡可能有別的換行字元（例：U+2028），readline 連那些也切；
+// 分段讀：檔可能大到放不進一個字串；最後一行可能還沒寫完，不讀
+function* records(file) {
+  const handle = fs.openSync(file, 'r');
+  try {
+    const chunk = Buffer.alloc(16 * 1024 * 1024);
+    let rest = [];
+    for (let size; (size = fs.readSync(handle, chunk, 0, chunk.length, null)) > 0;) {
+      let start = 0;
+      for (let end; (end = chunk.indexOf(10, start)) !== -1 && end < size; start = end + 1) {
+        yield Buffer.concat([...rest, chunk.subarray(start, end)]).toString('utf8');
+        rest = [];
+      }
+      rest.push(Buffer.from(chunk.subarray(start, size)));
+    }
+  } finally {
+    fs.closeSync(handle);
+  }
+}
+
+// 這段對話換到這一版之後第一則進來的訊息，和 Claude 回那一則時讀得到的、hook 交的字：
+// 從那一則往回走到上一次壓縮（更早的 Claude 已經讀不到），加上跟那一則一起交的
+function after(session, since) {
   const folder = fs.readdirSync(path.join(home, 'projects')).find(name => fs.existsSync(path.join(home, 'projects', name, session + '.jsonl')));
   const found = { message: null, given: [] };
   if (!folder) return found;
-  const lines = readline.createInterface({ input: fs.createReadStream(path.join(home, 'projects', folder, session + '.jsonl')), crlfDelay: Infinity });
-  for await (const line of lines) {
-    const stamp = line.match(/"timestamp":"([^"]+)"/);
-    if (!stamp || Date.parse(stamp[1]) < since) continue;
+  const entries = new Map();
+  const given = entry => entry.given || [];
+  for (const line of records(path.join(home, 'projects', folder, session + '.jsonl'))) {
+    if (!line.includes('"uuid"')) continue;
     const entry = JSON.parse(line);
+    const time = Date.parse(entry.timestamp);
+    if (found.message && time > found.message.time + 5000) break;
+    const attached = entry.attachment || {};
+    const rules = entry.type === 'attachment' && attached.type === 'hook_additional_context' && /^(UserPromptSubmit|SessionStart)/.test(attached.hookName || '');
+    const kept = { parent: entry.parentUuid, given: rules ? [].concat(attached.content).map(String) : [] };
+    entries.set(entry.uuid, kept);
+    if (found.message) { found.given.push(...given(kept)); continue; }
     const content = entry.message && entry.message.content;
     const text = typeof content === 'string' ? content : (content || []).filter(item => item.type === 'text').map(item => item.text).join('\n');
-    if (entry.type === 'user' && text && !found.message) {
-      found.message = { time: Date.parse(stamp[1]), cwd: entry.cwd, from: /<cross-session-message/.test(text) ? '別的對話傳來' : '使用者打字' };
+    // 別的對話傳來的訊息跟 Claude Code 自己塞的字一樣標成 isMeta，看標籤分出來
+    const relayed = /<cross-session-message/.test(text);
+    if (entry.type === 'user' && (relayed || !entry.isMeta) && !entry.isCompactSummary && text && time >= since) {
+      found.message = { time, cwd: entry.cwd, from: relayed ? '別的對話傳來' : '使用者打字' };
+      for (let earlier = entries.get(entry.parentUuid); earlier; earlier = entries.get(earlier.parent)) found.given.push(...given(earlier));
     }
-    const attached = entry.attachment || {};
-    if (entry.type === 'attachment' && attached.type === 'hook_additional_context' && /^(UserPromptSubmit|SessionStart)/.test(attached.hookName || '')) {
-      found.given.push(...[].concat(attached.content));
-    }
-    if (found.message && Date.parse(stamp[1]) > found.message.time + 5000) break;
   }
-  lines.close();
   return found;
 }
 
-// 規則到了沒：每個外掛的紀錄都寫著這一版，而且紀錄裡看得到 wei 交的第一份
+// 規則到了沒：每個外掛的紀錄都寫著這一版，而且 wei 這一版的每一條規則，原文都在 Claude 讀得到的字裡
 function rules(session, given) {
-  const missing = plugins.flatMap(plugin => Array.from({ length: plugin.parts }, (_, part) => path.join(plugin.marks, session + (part ? '.' + part : '')))
+  const unmarked = plugins.flatMap(plugin => Array.from({ length: plugin.parts }, (_, part) => path.join(plugin.marks, session + (part ? '.' + part : '')))
     .filter(mark => read(mark) !== plugin.version).map(() => plugin.name));
-  const first = given.some(text => String(text).startsWith('wei：'));
-  if (missing.length || !first) return { ok: false, text: '沒到（' + [...new Set(missing)].map(name => name + ' 沒有這一版的紀錄').concat(first ? [] : ['紀錄裡沒有 wei 交的第一份']).join('；') + '）' };
-  return { ok: true, text: `到了（${given.length} 份，${given.reduce((sum, text) => sum + String(text).length, 0)} 字）` };
+  const plain = text => String(text).replace(/\r\n/g, '\n').trim();
+  const reachable = given.map(plain).join('\n');
+  const folder = path.join(plugins.find(plugin => plugin.name === 'wei').installPath, 'rules');
+  const files = fs.readdirSync(folder).filter(name => name.endsWith('.md'));
+  const absent = files.filter(name => !reachable.includes(plain(fs.readFileSync(path.join(folder, name), 'utf8'))));
+  const problems = [...new Set(unmarked)].map(name => name + ' 沒有這一版的紀錄').concat(absent.length ? ['Claude 讀不到 ' + absent.join('、')] : []);
+  if (problems.length) return { ok: false, text: '沒到（' + problems.join('；') + '）' };
+  return { ok: true, text: `到了（${files.length} 條規則都在）` };
 }
 
 // private 留版了沒：對話開在分兩格的專案裡才看；那一則訊息之後有新的一版，或沒有還沒留的變動
@@ -97,14 +127,14 @@ function kept(message) {
   return { ok: false, text: `沒留（上一版 ${clock(last)}，之後有變動）` };
 }
 
-(async () => {
+(() => {
   const rows = [];
   const seen = new Set();
   for (const { pid, session } of conversations()) {
     const times = plugins.map(plugin => loaded(plugin, pid));
     const since = Math.max(...times);
     if (times.includes(0)) { rows.push([session.slice(0, 8), '還沒換到這一版', '', '', '', true]); continue; }
-    const { message, given } = await after(session, since);
+    const { message, given } = after(session, since);
     if (!message) { rows.push([session.slice(0, 8), clock(since), '還沒有訊息進來', '', '', true]); continue; }
     const [rule, history] = [rules(session, given), kept(message)];
     if (rule.ok) seen.add(message.from);

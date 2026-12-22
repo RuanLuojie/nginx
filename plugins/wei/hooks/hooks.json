@@ -63,7 +63,7 @@
               "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
               "0"
             ],
-            "timeout": 60
+            "timeout": 5
           },
           {
             "type": "command",
@@ -97,6 +97,17 @@
               "3"
             ],
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "private"
+            ],
+            "timeout": 5
           }
         ]
       }
@@ -112,7 +123,7 @@
               "-B",
               "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
             ],
-            "timeout": 60
+            "timeout": 5
           }
         ]
       }
@@ -163,6 +174,17 @@
               "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
             ],
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "private"
+            ],
+            "timeout": 5
           }
         ]
       }

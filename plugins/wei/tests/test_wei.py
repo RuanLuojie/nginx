@@ -1,5 +1,5 @@
 # wei 的測試：hook 在每種事件給的東西、清掉 stress 留下的東西、宣告檔、不開子 AI、程式不用分支語法。不開 Claude，不花額度
-import ast, atexit, json, os, pathlib, re, shutil, subprocess, sys, tempfile, unittest
+import ast, atexit, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOOK = ROOT / 'hooks' / 'wei.py'
@@ -140,8 +140,8 @@ def say(session, prompt):
 
 
 def load_hook():
-    # 不經過 stdin，直接拿 wei.py 裡的函式來測（拿掉最後一行讀輸入、印結果的那一句）
-    source = HOOK.read_text(encoding='utf-8').rsplit('\nprint(', 1)[0]
+    # 不經過 stdin，直接拿 wei.py 裡的函式來測（拿掉最後一行：照跑法去讀輸入、印結果，或留版的那一句）
+    source = HOOK.read_text(encoding='utf-8').rstrip().rsplit('\n', 1)[0]
     space = {'__file__': str(HOOK), '__name__': 'wei'}
     argv, sys.argv = sys.argv, [str(HOOK)]
     exec(compile(source, str(HOOK), 'exec'), space)
@@ -558,8 +558,12 @@ class PlanFirst(unittest.TestCase):
 
 
 class PrivateHistory(unittest.TestCase):
-    # private 不會推上去，由 wei 替它留版本紀錄：每一則訊息送進對話時和關對話時留一版，裡面刪掉、改掉的救得回來
+    # private 不會推上去，由 wei 替它留版本紀錄：每一則訊息送進對話時和關對話時留一版，裡面刪掉、改掉的救得回來。
+    # 留版在背景做（hook 馬上回來），測試等它留完再看
+    UNKEPT = DATA / TEXT['unkept_dir']
+
     def setUp(self):
+        wipe(self.UNKEPT)
         self.project = WORK / 'history-project'
         wipe(self.project)
         self.public = self.project / TEXT['public_dir']
@@ -571,9 +575,31 @@ class PrivateHistory(unittest.TestCase):
         (self.private / 'run' / 'Postgres').mkdir(parents=True)
         (self.private / 'run' / 'Postgres' / 'base').write_text('資料庫的檔', encoding='utf-8')
 
-    def send(self, event, cwd, **env):
-        # 這台電腦沒設定 git 的名字也要留得下
-        return run({'hook_event_name': event, 'session_id': 'H1', 'cwd': str(cwd), 'prompt': '改用正規精靈'}, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', **env)
+    def send(self, event, cwd, prompt='改用正規精靈', planted=(), **env):
+        # 送出一句話時管 private 的是另外一個 hook（參數 private）；這台電腦沒設定 git 的名字也要留得下
+        mode = {'UserPromptSubmit': ['private'], 'Stop': ['private']}.get(event, [])
+        answer = run({'hook_event_name': event, 'session_id': 'H1', 'cwd': str(cwd), 'prompt': prompt}, *mode, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', **env)
+        self.settle(planted)
+        return answer
+
+    def settle(self, planted=()):
+        # 等背景那一支留完：這一次的紀錄不見了（留成），或寫上沒留成；測試自己放的紀錄（planted）不等
+        def pending():
+            marks = [mark for mark in self.UNKEPT.glob('*') if mark not in planted]
+            return [mark for mark in marks if mark.read_text(encoding='utf-8').splitlines()[:1] == [TEXT['unkept_pending']]]
+        limit = time.time() + 120
+        while pending() and time.time() < limit:
+            time.sleep(0.05)
+        self.assertEqual(pending(), [])
+
+    def plant(self, label, lines, age=0):
+        # 放一份某一次請背景留版的紀錄：內容是 lines，寫好的時間是 age 秒前
+        hook = load_hook()
+        mark = self.UNKEPT / '{}-{}-1'.format(hook['short_hash'](hook['key_of'](self.private)), label)
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(''.join(line + '\n' for line in lines), encoding='utf-8')
+        os.utime(mark, (time.time() - age,) * 2)
+        return mark
 
     def git(self, *words):
         return subprocess.run(['git', '-C', str(self.private), *words], capture_output=True, text=True, encoding='utf-8').stdout.strip()
@@ -602,9 +628,11 @@ class PrivateHistory(unittest.TestCase):
         given = [context(relay(part)) for part in range(PARTS)]
         self.assertTrue(given[0].startswith('wei：'))
         self.assertTrue(given[1].startswith(TEXT['part_head']))
+        self.assertEqual(self.send('UserPromptSubmit', self.public, relayed), {})
         self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
         self.drawing.write_text('改成五個視窗', encoding='utf-8')
         self.assertEqual([relay(part) for part in range(PARTS)], [{}] * PARTS)
+        self.assertEqual(self.send('UserPromptSubmit', self.public, relayed), {})
         self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '2')
         self.assertEqual(self.git('show', 'HEAD~1:products/Shop/blueprint/install.md'), '自己畫的四個視窗')
         # 沒有使用者打的字：不算他送出新的一句話
@@ -612,7 +640,7 @@ class PrivateHistory(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
     def test_a_history_stopped_halfway_does_not_block_the_next_one(self):
-        # 留到一半被停掉（例：hook 的時間上限到了）會留下 git 的鎖檔：下一則訊息照樣留得成
+        # 留到一半被停掉（例：電腦關機）會留下 git 的鎖檔：下一則訊息照樣留得成
         self.send('UserPromptSubmit', self.project)
         self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
         store = self.private / '.git'
@@ -633,11 +661,61 @@ class PrivateHistory(unittest.TestCase):
         (store / 'index.lock').unlink()
         self.assertEqual(self.git('status', '--porcelain'), '')
 
-    def test_the_hooks_that_keep_history_get_time_to_finish(self):
-        # 留版在送出一句話的第一個 hook 和關對話的 hook 裡做；資料夾大、電腦忙的時候要留得完，時間上限給到一分鐘
+    @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
+    def test_a_history_that_could_not_be_kept_is_told_on_the_next_message(self):
+        # 留不成（這裡是沒裝 git）：下一則訊息顯示給使用者、也交給 Claude，講是哪個資料夾；之後留成了就不再講
+        self.assertEqual(self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN)), {})
+        told = self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN))
+        self.assertIn(str(self.private), told['systemMessage'])
+        self.assertEqual(context(told), told['systemMessage'] + TEXT['unkept_ask'])
+        self.assertFalse((self.private / '.git').exists())
+        # 不用等下一則訊息：這一輪回覆結束時就顯示給使用者（不擋回覆），講過了不再講
+        self.assertEqual(self.send('Stop', self.project), {'systemMessage': told['systemMessage']})
+        self.assertEqual(self.send('Stop', self.project), {})
+        # git 回來了：留成一版，沒有要講的
+        self.assertEqual(self.send('UserPromptSubmit', self.project), {})
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        self.assertEqual(self.send('UserPromptSubmit', self.project), {})
+
+    @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
+    def test_a_history_whose_keeper_vanished_is_told(self):
+        # 背景那一支中途不見了（例：被停掉）、一直沒開起來、紀錄寫不完整（例：磁碟滿了）：都是沒留成，下一則訊息講一次
+        ended = subprocess.Popen([sys.executable, '-c', ''])
+        ended.wait()
+        gone = {'中途不見了': ([TEXT['unkept_pending'], str(self.private), str(ended.pid)], 0),
+                '一直沒開起來': ([TEXT['unkept_pending'], str(self.private)], 3600),
+                '紀錄寫不完整': ([], 0)}
+        for label, (lines, age) in gone.items():
+            mark = self.plant(label, lines, age)
+            self.assertIn(str(self.private), self.send('UserPromptSubmit', self.project).get('systemMessage', ''), label)
+            self.assertFalse(mark.exists(), label)
+            self.assertEqual(self.send('UserPromptSubmit', self.project), {}, label)
+        # 還在留的（那一支還在跑、或剛請它留還在開）不算沒留成，紀錄留著
+        working = [self.plant('還在跑', [TEXT['unkept_pending'], str(self.private), str(os.getpid())], 3600),
+                   self.plant('還在開', [TEXT['unkept_pending'], str(self.private)])]
+        self.assertEqual(self.send('UserPromptSubmit', self.project, planted=working), {})
+        self.assertTrue(all(mark.exists() for mark in working))
+
+    @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
+    def test_two_messages_at_once_both_end_kept(self):
+        # 兩則訊息同時送進同一個專案：兩邊背景各留各的，最後都留成，不會有一邊被當成沒留成
+        self.send('UserPromptSubmit', self.project)
+        for turn in range(3):
+            self.drawing.write_text('第 {} 次改'.format(turn), encoding='utf-8')
+            payload = json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'H1', 'cwd': str(self.project), 'prompt': 'x'}).encode('utf-8')
+            env = {**os.environ, 'CLAUDE_PLUGIN_DATA': str(DATA), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+            both = [subprocess.Popen([sys.executable, '-B', str(HOOK), 'private'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) for _ in range(2)]
+            self.assertEqual([json.loads(one.communicate(payload)[0].decode('utf-8')) for one in both], [{}, {}])
+            self.settle()
+            self.assertEqual(list(self.UNKEPT.glob('*')), [])
+            self.assertEqual(self.git('show', 'HEAD:products/Shop/blueprint/install.md'), '第 {} 次改'.format(turn))
+
+    def test_the_message_does_not_wait_for_the_history(self):
+        # 送出一句話的 hook 裡，管 private 的那一個自己一個、時間上限跟別的一樣短：它只請背景留版，不等留完
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
-        self.assertEqual(hooks['UserPromptSubmit'][0]['hooks'][0]['timeout'], 60)
-        self.assertEqual(hooks['SessionEnd'][0]['hooks'][0]['timeout'], 60)
+        modes = [hook['args'][-1] for hook in hooks['UserPromptSubmit'][0]['hooks']]
+        self.assertEqual(modes, [str(part) for part in range(PARTS)] + ['private'])
+        self.assertEqual({hook['timeout'] for hook in hooks['UserPromptSubmit'][0]['hooks'] + hooks['SessionEnd'][0]['hooks']}, {5})
 
     def test_nothing_is_made_elsewhere(self):
         # 還沒分兩格的專案、放很多專案的資料夾：不建任何 repo；沒裝 git 也不出錯
@@ -758,10 +836,11 @@ class Declarations(unittest.TestCase):
         self.assertLessEqual(hooks['PostToolUse'][0]['hooks'][0]['timeout'], 60)
 
     def test_session_start_has_one_hook_per_part(self):
-        # 送出一句話也一樣：開著的對話換上新版時，規則是在這個事件交的
-        for name in ('SessionStart', 'UserPromptSubmit'):
+        # 送出一句話也一樣：開著的對話換上新版時，規則是在這個事件交的；送出一句話多一個管 private 版本紀錄的
+        for name, more in (('SessionStart', []), ('UserPromptSubmit', ['private'])):
             hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks'][name][0]['hooks']
-            self.assertEqual([hook['args'] for hook in hooks], [['-I', '-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py', str(part)] for part in range(PARTS)], name)
+            modes = [str(part) for part in range(PARTS)] + more
+            self.assertEqual([hook['args'] for hook in hooks], [['-I', '-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py', mode] for mode in modes], name)
 
     def test_plugin_json(self):
         plugin = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))

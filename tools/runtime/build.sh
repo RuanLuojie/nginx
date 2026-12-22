@@ -35,7 +35,7 @@ events = [{'hook_event_name': 'SessionStart', 'session_id': 'm', 'source': 'star
           {'hook_event_name': 'Stop', 'session_id': 'm', 'cwd': os.environ['CLAUDE_PLUGIN_DATA'], 'transcript_path': '', 'last_assistant_message': 'x'},
           {'hook_event_name': 'SessionEnd', 'session_id': 'm'}]
 real = sys.stdout
-for part in ['0', '1', '2', '3']:
+for part in ['0', '1', '2', '3', 'private']:
     for event in events:
         sys.stdin = io.TextIOWrapper(io.BytesIO(json.dumps(event).encode()))
         sys.stdout = io.StringIO()

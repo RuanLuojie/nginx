@@ -3,7 +3,8 @@
 # 指令、參數、逾時都從 hooks.json 讀，跟 Claude Code 一樣把 ${CLAUDE_PLUGIN_ROOT} 換成外掛資料夾；
 # 只有一處不同：hooks.json 寫 runtime/python，Windows 的 Claude Code 會找到 runtime/python.exe（實測過），Python 的 subprocess 不會，所以 Windows 補上 .exe。
 # 每一個 hook 都要在逾時內結束、結束碼 0、印出空的或合法 JSON；開對話的第一個 hook 印的字要以「wei：」開頭。不合的一個一行：平台｜事件｜問題。
-import json, os, pathlib, shutil, subprocess, sys, tempfile
+# 另外在一個分兩格的專案送出一句話：管 private 的 hook 請背景留版，背景那一支要用自帶的 Python 開得起來、跑得完（這台有沒有 git 都一樣要跑完）。
+import json, os, pathlib, shutil, subprocess, sys, tempfile, time
 
 plugin = pathlib.Path(sys.argv[1]).resolve()
 platform = sys.argv[2]
@@ -75,5 +76,35 @@ for event, groups in hooks.items():
             # 每一個 hook 用自己的資料夾和工作目錄，跟另一段新對話一樣，互不影響
             with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as cwd:
                 failures += run(event, index, hook, sample, data, cwd)[0]
-print('\n'.join(failures) or f'{platform}：hooks.json 的每一個 hook 都跑過了')
+
+def wipe(folder):
+    # git 的檔在 Windows 是唯讀的，先改成可寫再刪
+    def force(function, path, _):
+        os.chmod(path, 0o700)
+        function(path)
+    shutil.rmtree(folder, onerror=force)
+
+
+# 背景留版：留成了，這一次的紀錄會被拿掉；沒留成（例：這台沒有 git）會寫上沒留成；一直停在「還沒留成」，就是背景那一支沒開起來或沒跑完
+text = json.loads((plugin / 'text' / 'wei.json').read_text(encoding='utf-8'))
+keepers = [(index, hook) for index, hook in enumerate(hook for group in hooks['UserPromptSubmit'] for hook in group['hooks']) if hook.get('args', [''])[-1] == 'private']
+failures += [] if keepers else [f'{platform}｜UserPromptSubmit｜沒有管 private 版本紀錄的 hook']
+for index, hook in keepers:
+    data, project = tempfile.mkdtemp(), tempfile.mkdtemp()
+    pathlib.Path(project, text['public_dir'], '.git').mkdir(parents=True)
+    pathlib.Path(project, text['private_dir'], 'products').mkdir(parents=True)
+    pathlib.Path(project, text['private_dir'], 'products', 'a.md').write_text('x', encoding='utf-8')
+    failures += run('UserPromptSubmit', index, hook, {'prompt': '幫我看這份計畫'}, data, project)[0]
+    marks = pathlib.Path(data, text['unkept_dir'])
+    def pending():
+        return [mark for mark in marks.glob('*') if mark.read_text(encoding='utf-8').splitlines()[:1] == [text['unkept_pending']]]
+    limit = time.time() + 120
+    while (pending() or not marks.exists()) and time.time() < limit:
+        time.sleep(0.1)
+    failures += [f'{platform}｜背景留版｜兩分鐘內沒有跑完'] if pending() or not marks.exists() else []
+    kept = pathlib.Path(project, text['private_dir'], '.git').exists()
+    failures += [f'{platform}｜背景留版｜這台有 git，卻沒有留成'] if shutil.which('git') and (list(marks.glob('*')) or not kept) else []
+    wipe(data)
+    wipe(project)
+print('\n'.join(failures) or f'{platform}：hooks.json 的每一個 hook 都跑過了，背景留版也跑完了')
 sys.exit(1 if failures else 0)

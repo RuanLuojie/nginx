@@ -26,6 +26,8 @@ PLANS = DATA / TEXT['plans_dir']
 RUN = json.loads((HERE.parent / 'text' / 'running.json').read_text(encoding='utf-8'))
 RUNNING = DATA / RUN['dir']
 CHECKED = DATA / RUN['checked']
+# private 還沒留成版的紀錄：一個 private 一個檔，請背景留版時寫上，留成了拿掉
+UNKEPT = DATA / TEXT['unkept_dir']
 PLUGIN = HERE.parent
 VERSION = json.loads((PLUGIN / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))['version']
 MARKET = DATA.name.partition('-')[2]
@@ -208,10 +210,81 @@ def git(folder, *words):
 
 
 def carry(how, source, target):
-    # 抄一個檔（shutil.copyfile）或換過去（os.replace）
+    # 抄一個檔（shutil.copy2，連檔案時間一起抄）或換過去（os.replace）；做成了交回 True
     # <remarks>外部依賴缺陷：來源不在、目的地被別的程式開著時丟 OSError；沒抄到就從空的暫存區開始、沒換回去就下一次重新比過，版本照樣留得成</remarks>
     with contextlib.suppress(OSError):
         how(source, target)
+        return True
+    return False
+
+
+def note(path, lines):
+    # 在 wei 自己的資料資料夾記幾行字
+    # <remarks>外部依賴缺陷：沒有權限、磁碟滿時丟 OSError；記不進去的話，沒留成版的那一次不會講出來，下一次留版照樣會做</remarks>
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(line + '\n' for line in lines), encoding='utf-8')
+
+
+def detach_windows(words):
+    # Windows：開一支不繼承這個 hook 的輸出入的程式（繼承了 Claude Code 會等它跑完才算 hook 結束）；有自己看不見的主控台，它再叫的 git 不會跳出視窗。
+    # 先試脫離 Claude Code 把 hook 關在裡面的工作群組（hook 被停掉時不跟著被停），不給脫離就不脫離
+    # <remarks>外部依賴缺陷：開不起來、不給脫離時丟 OSError；都開不起來就交回 False</remarks>
+    api = __import__('_winapi')
+    line = ' '.join('"%s"' % word for word in words)
+    def start(flags):
+        with contextlib.suppress(OSError):
+            [api.CloseHandle(handle) for handle in api.CreateProcess(None, line, None, None, False, flags, None, None, None)[:2]]
+            return True
+        return False
+    return any(start(flags) for flags in (0x08000000 | 0x00000200 | 0x01000000, 0x08000000 | 0x00000200))
+
+
+def detach_posix(words):
+    # 其他系統：分出一支，自己一個工作階段、輸出入接到空的，再換成要跑的程式；分出來的那一支不會回到這裡
+    # <remarks>外部依賴缺陷：分不出來時丟 OSError，交回 False；分出來之後換不成要跑的程式，那一支直接結束</remarks>
+    def become():
+        with contextlib.suppress(OSError):
+            os.setsid()
+            null = os.open(os.devnull, os.O_RDWR)
+            [os.dup2(null, standard) for standard in (0, 1, 2)]
+            os.execv(words[0], words)
+        os._exit(1)
+    with contextlib.suppress(OSError):
+        {0: become}.get(os.fork(), dict)()
+        return True
+    return False
+
+
+def detach(words):
+    # 開一支不跟著這個 hook 結束的程式：hook 有時間上限，要做完的事（例：留版）交給它；開成了交回 True
+    return {'nt': detach_windows}.get(os.name, detach_posix)(words)
+
+
+def alive_windows(pid):
+    # <remarks>外部依賴缺陷：沒有這支行程、不給查時 OpenProcess 丟 OSError，當成不在了；還在跑的行程結束碼是 259</remarks>
+    api = __import__('_winapi')
+    with contextlib.suppress(OSError):
+        handle = api.OpenProcess(0x1000, False, pid)
+        code = api.GetExitCodeProcess(handle)
+        api.CloseHandle(handle)
+        return code == 259
+    return False
+
+
+def alive_posix(pid):
+    # 送 0 號訊號：不會動到那支行程，只問它在不在
+    # <remarks>外部依賴缺陷：不在了丟 ProcessLookupError；在、但不是自己的行程丟 PermissionError，算在</remarks>
+    with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(PermissionError):
+            os.kill(pid, 0)
+        return True
+    return False
+
+
+def alive(pid):
+    # 這個編號的行程還在不在跑
+    return {'nt': alive_windows}.get(os.name, alive_posix)(pid)
 
 
 def write_lines(path, lines):
@@ -273,7 +346,7 @@ def given(event):
 def sweep_marks():
     # 沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉
     limit = time.time() - RUN['keep_days'] * 86400
-    [drop(path) for path in filter(lambda path: mtime(path) < limit, files_in(RUNNING) + files_in(CHECKED))]
+    [drop(path) for path in filter(lambda path: mtime(path) < limit, files_in(RUNNING) + files_in(CHECKED) + files_in(UNKEPT))]
 
 
 def unmark_running(event):
@@ -586,32 +659,93 @@ def split_project(path):
     return [(folder.parent / TEXT['public_dir'], folder.parent / TEXT['private_dir']) for folder in itertools.islice(filter(match, pathlib.Path(path).parents), 1)]
 
 
-def keep_private(cwd):
-    # 對話開在分兩格的專案裡（專案資料夾、public 或 private 裡都算）：把 private 現在的樣子留一版，有變才留。
+def keep(private):
+    # 把 private 現在的樣子留一版，有變才留；留成了（或沒有變）交回 True。背景留版的那一支跑的，不在 hook 裡跑：
+    # 第一次留、磁碟忙的時候要幾秒到幾十秒，hook 有時間上限，訊息也不該等它。
     # 第一次先建 repo，並設成不留 private 才有的格（research、data、run：檔大、一直在變，或刪了本來就不該由 AI 做）。
     # 使用者沒設定 git 的名字時留不了，改用 wei 的名字再留一次。
     # 每一次用自己的一份暫存區（.git/wei-<行程編號>.index：從 .git/index 抄來，留完換回去），git 的鎖檔就只鎖在這一份上：
-    # hook 有時間上限，留到一半被停掉時鎖檔會留著；鎖在 .git/index 上的話，之後每一次都留不成。被停掉沒收走的那幾份，過了 keep_days 天清掉
+    # 留到一半被停掉（例：電腦關機）時鎖檔會留著；鎖在 .git/index 上的話，之後每一次都留不成。被停掉沒收走的那幾份，過了 keep_days 天清掉。
+    # 抄的時候連檔案時間一起抄：git 拿暫存區的時間判斷哪些檔要重新比內容，時間變新了，同一秒內改成一樣大小的檔會被當成沒變；沒抄完整就不用它，從空的暫存區開始、每個檔重新比
+    def start():
+        git(private, 'init', '-q')
+        write_lines(private / '.git' / 'info' / 'exclude', ['/' + cell + '/' for cell in TEXT['private_cells']])
+    {True: start, False: dict}[not (private / '.git').exists()]()
+    mine = private / '.git' / TEXT['private_index'].format(os.getpid())
+    limit = time.time() - RUN['keep_days'] * 86400
+    [drop(old) for old in filter(lambda old: mtime(old) < limit, (private / '.git').glob(TEXT['private_index'].format('*') + '*'))]
+    {True: dict, False: lambda: drop(mine)}[carry(shutil.copy2, private / '.git' / 'index', mine)]()
+    os.environ['GIT_INDEX_FILE'] = str(mine)
+    added = git(private, 'add', '-A') == 0
+    state = git(private, 'diff', '--cached', '--quiet')
+    names = ((), ('-c', 'user.name=wei', '-c', 'user.email=wei@localhost'))
+    saved = {True: lambda: any(git(private, *name, 'commit', '-q', '-m', 'wei') == 0 for name in names), False: lambda: True}[state == 1]()
+    os.environ.pop('GIT_INDEX_FILE')
+    carry(os.replace, mine, private / '.git' / 'index')
+    drop(mine)
+    return all([added, state in (0, 1), saved])
+
+
+def keeper():
+    # 背景留版的那一支：先在這一次的紀錄寫上自己的行程編號（看得出還在留），留成了把紀錄拿掉，沒留成就寫上沒留成。
+    # 沒留成再留一次：兩則訊息同時留同一個 private 時，後寫版本紀錄的那一支會被 git 擋下，再留一次就成
+    private, mark = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+    note(mark, [TEXT['unkept_pending'], str(private), str(os.getpid())])
+    kept = any(keep(private) for attempt in range(2))
+    {True: drop, False: lambda mark: note(mark, [TEXT['unkept_failed'], str(private)])}[kept](mark)
+
+
+def privates(cwd):
+    # 對話開在分兩格的專案裡（專案資料夾、public 或 private 裡都算）：它的 private；不是這種專案就沒有
     here = pathlib.Path(cwd)
     found = (split_project(here / TEXT['plan_file']) + split_project(here / TEXT['public_dir'] / TEXT['plan_file']))[:1]
-    def keep(private):
-        def start():
-            git(private, 'init', '-q')
-            write_lines(private / '.git' / 'info' / 'exclude', ['/' + cell + '/' for cell in TEXT['private_cells']])
-        {True: start, False: dict}[not (private / '.git').exists()]()
-        mine = private / '.git' / TEXT['private_index'].format(os.getpid())
-        limit = time.time() - RUN['keep_days'] * 86400
-        [drop(old) for old in filter(lambda old: mtime(old) < limit, (private / '.git').glob(TEXT['private_index'].format('*') + '*'))]
-        carry(shutil.copyfile, private / '.git' / 'index', mine)
-        os.environ['GIT_INDEX_FILE'] = str(mine)
-        git(private, 'add', '-A')
-        changed = git(private, 'diff', '--cached', '--quiet') == 1
-        done = {True: lambda: git(private, 'commit', '-q', '-m', 'wei') == 0, False: lambda: True}[changed]()
-        {True: dict, False: lambda: git(private, '-c', 'user.name=wei', '-c', 'user.email=wei@localhost', 'commit', '-q', '-m', 'wei')}[done]()
-        os.environ.pop('GIT_INDEX_FILE')
-        carry(os.replace, mine, private / '.git' / 'index')
-        drop(mine)
-    [keep(private) for public, private in filter(lambda sides: sides[1].is_dir(), found)]
+    return [private for public, private in filter(lambda sides: sides[1].is_dir(), found)]
+
+
+def unkept_marks(private):
+    # 這個 private 每一次請背景留版的紀錄：一次一個檔，留成了那一支會拿掉
+    return list(UNKEPT.glob(short_hash(key_of(private)) + '-*'))
+
+
+def still_keeping(mark):
+    # 這一次還在留：紀錄寫著還沒留成，而且那一支還在跑；那一支還沒寫上行程編號時，剛請它留的 unkept_grace 秒內算還在開。
+    # 其他都是沒留成：寫著沒留成、那一支中途不見了（例：被停掉）、紀錄寫不完整（例：磁碟滿了）
+    lines = (read_text(mark).splitlines() + ['', '', ''])[:3]
+    working = {True: lambda: alive(int(lines[2])), False: lambda: mtime(mark) > time.time() - TEXT['unkept_grace']}[lines[2].isdigit()]
+    return all([lines[0] == TEXT['unkept_pending'], working()])
+
+
+def start_keep(private):
+    # 請背景的一支把 private 現在的樣子留一版，不等它留完；記不下這一次、背景那一支開不起來，這一次就是沒留成，交回 False
+    mark = UNKEPT / '{}-{}-{}'.format(short_hash(key_of(private)), time.time_ns(), os.getpid())
+    note(mark, [TEXT['unkept_pending'], str(private)])
+    started = detach([sys.executable, '-I', '-B', str(HERE / 'wei.py'), 'keep', str(private), str(mark)])
+    {True: dict, False: lambda: note(mark, [TEXT['unkept_failed'], str(private)])}[started]()
+    return all([started, mark.exists()])
+
+
+def take_unkept(private):
+    # 這個 private 有沒有沒留成的：看過的紀錄拿掉，一次沒留成只講一次；還在留的不動
+    gone = list(itertools.filterfalse(still_keeping, unkept_marks(private)))
+    [drop(mark) for mark in gone]
+    return bool(gone)
+
+
+def unkept_text(failed):
+    return fill(TEXT['unkept'], folders='、'.join(map(str, failed)))
+
+
+def private_arrived(event):
+    # 一則訊息送進對話（使用者打的、別的對話傳來的都算）：先看之前有沒有沒留成的，再請背景留一版；沒留成的顯示給使用者，也交給 Claude
+    failed = list(filter(lambda private: any([take_unkept(private), not start_keep(private)]), privates(str(event.get('cwd', '')))))
+    text = unkept_text(failed)
+    return {True: {'systemMessage': text, 'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text + TEXT['unkept_ask']}}, False: {}}[bool(failed)]
+
+
+def private_replied(event):
+    # 一輪回覆結束：這一輪請背景留的那一版已經知道沒留成，當下就顯示給使用者，不等下一則訊息；還在留的等它，下一則訊息再看
+    failed = list(filter(take_unkept, privates(str(event.get('cwd', '')))))
+    return {True: {'systemMessage': unkept_text(failed)}, False: {}}[bool(failed)]
 
 
 def project_root(path, cwd):
@@ -700,7 +834,9 @@ def guard(event):
 
 
 # 這一個 hook 交第幾份：hooks.json 開對話時開好幾個 hook，各帶一個數字；沒帶的是第 0 份
-PART = int((sys.argv[1:] + ['0'])[0])
+# 第一個參數：交第幾份規則（0 起算）；或另外兩種跑法：private（一則訊息送進來、一輪回覆結束時管 private 的版本紀錄）、keep（背景留版的那一支）
+MODE = (sys.argv[1:] + ['0'])[0]
+PART = int({True: MODE, False: '0'}[MODE.isdigit()])
 
 
 def meet(event):
@@ -733,8 +869,8 @@ def typed_sentence(event):
 
 
 def session_end(event):
-    # 對話關掉：把 private 留一版；清掉這段對話的暫存
-    keep_private(str(event.get('cwd', '')))
+    # 對話關掉：請背景把 private 留一版；清掉這段對話的暫存
+    [start_keep(private) for private in privates(str(event.get('cwd', '')))]
     forget(str(event.get('session_id', '')))
     unmark_running(event)
     return {}
@@ -753,16 +889,11 @@ def prompt_sent(event):
     return {True: typed_sentence, False: nothing}[bool(own_words(event.get('prompt', '')))](event)
 
 
-def arrived(event):
-    # 一則訊息送進對話（使用者打的、別的對話傳來的都算）：先把 private 留一版，再看是不是使用者自己打的字
-    keep_private(str(event.get('cwd', '')))
-    return prompt_sent(event)
-
 
 def sentence(event):
     # 送進來一則訊息：這段對話還沒拿到這一版的規則就先交；拿到了的，由第 0 份的 hook 看別的外掛有沒有啟動
     held = given(event)
-    {0: arrived}.get(PART, nothing)(event)
+    {0: prompt_sent}.get(PART, nothing)(event)
     return {True: {0: warn_silent}.get(PART, nothing), False: give}[held](event)
 
 
@@ -776,7 +907,8 @@ def after_tool(event):
     return next(filter(lambda row: row[0], rows))[1](event, target)
 
 
-# 判斷：哪一種事件 → 哪一個處理。表上沒有的一律什麼都不給
+# 判斷：哪一種事件 → 哪一個處理。表上沒有的一律什麼都不給；用 private 跑的那個 hook 只管 private 的版本紀錄
+PRIVATE_EVENTS = {'UserPromptSubmit': private_arrived, 'Stop': private_replied}
 EVENTS = {
     'SessionStart': give,
     'UserPromptSubmit': sentence,
@@ -789,10 +921,14 @@ EVENTS = {
 
 def handle(event):
     # 子 AI 裡的事件（帶 agent_id）只處理 PreToolUse：風格門禁、先寫 PLAN 對子 AI 也要擋，其他是給父 AI 的
-    chosen = EVENTS.get(event.get('hook_event_name', ''), nothing)
+    chosen = {'private': PRIVATE_EVENTS}.get(MODE, EVENTS).get(event.get('hook_event_name', ''), nothing)
     mine = any(['agent_id' not in event, event.get('hook_event_name') == 'PreToolUse'])
     return {True: chosen, False: nothing}[all([mine, not removed()])](event)
 
 
-# 輸入照 UTF-8 讀（Windows 的預設編碼不是 UTF-8）；輸出用 ASCII 跳脫，任何系統的編碼都寫得出去
-print(json.dumps(handle(read_event(sys.stdin.buffer.read().decode('utf-8', 'replace')))))
+def answer():
+    # 輸入照 UTF-8 讀（Windows 的預設編碼不是 UTF-8）；輸出用 ASCII 跳脫，任何系統的編碼都寫得出去
+    print(json.dumps(handle(read_event(sys.stdin.buffer.read().decode('utf-8', 'replace')))))
+
+
+{'keep': keeper}.get(MODE, answer)()
