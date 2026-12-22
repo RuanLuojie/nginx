@@ -261,7 +261,7 @@ class Collide(unittest.TestCase):
         self.assertIn('前一段\u2028後一段', material)
 
     def test_a_draft_that_was_not_handled_is_finished_at_the_end(self):
-        # 草稿存了，存好時的 hook 卻被停掉（草稿檔還在）：結束回覆時補做、交材料，不叫它重存，也顯示給使用者；再結束就放行
+        # 草稿存了，存好時的 hook 卻被停掉（草稿檔還在）：結束回覆時補做、交材料，不叫它重存；再結束就放行
         say('C41', '幫我改首頁')
         draft = DATA / TEXT['drafts_dir'] / 'C41.md'
         draft.parent.mkdir(parents=True, exist_ok=True)
@@ -270,7 +270,6 @@ class Collide(unittest.TestCase):
         self.assertEqual(late['decision'], 'block')
         self.assertTrue(late['reason'].startswith(TEXT['stop_late']))
         self.assertIn(str(self.material('C41')), late['reason'])
-        self.assertEqual(late['systemMessage'], TEXT['late_shown'])
         self.assertIn('改好了，首頁剩四個視窗。', self.material('C41').read_text(encoding='utf-8'))
         self.assertFalse(draft.exists())
         self.assertEqual(self.stop('C41', '改好了，首頁剩四個視窗。'), {})
@@ -279,7 +278,50 @@ class Collide(unittest.TestCase):
         os.utime(draft, (0, 0))
         say('C41', '再改一次')
         self.assertIn(str(draft), self.stop('C41', '好了')['reason'])
-        self.assertNotIn('systemMessage', self.stop('C41', '好了'))
+
+    def test_only_the_new_part_of_the_record_is_read(self):
+        # 對話紀錄讀過的不再讀：第二次只讀新增的，拿到的跟從頭讀一樣；紀錄換了一份（變短）就從頭讀
+        hook = load_hook()
+        event = {'session_id': 'C42', 'transcript_path': str(self.transcript)}
+        typed = lambda text: {'type': 'user', 'timestamp': '2026-01-01T00:00:00', 'message': {'content': text}}
+        self.log(*[typed('第 %d 句' % number) for number in range(3)])
+        self.assertEqual(hook['heard'](event, '')[0], ['第 0 句', '第 1 句', '第 2 句'])
+        starts, lines = [], hook['transcript_lines']
+        def watched(path, start):
+            starts.append(start)
+            return lines(path, start)
+        hook['transcript_lines'] = watched
+        size = self.transcript.stat().st_size
+        with open(self.transcript, 'a', encoding='utf-8', newline='\n') as record:
+            record.write(json.dumps(typed('第 3 句'), ensure_ascii=False) + '\n')
+        self.assertEqual(hook['heard'](event, '')[0], ['第 0 句', '第 1 句', '第 2 句', '第 3 句'])
+        self.assertEqual(starts, [size])
+        self.log(typed('換了一份'))
+        self.assertEqual(hook['heard'](event, '')[0], ['換了一份'])
+
+    def test_a_check_that_was_stopped_is_told(self):
+        # hook 做到一半被停掉（例：超過時間上限）：這一輪結束時顯示給使用者是哪一種檢查，下一則訊息也交給 Claude；一次只講一次，做完的、還在做的不講
+        folder = DATA / TEXT['undone_dir']
+        folder.mkdir(parents=True, exist_ok=True)
+        ended = subprocess.Popen([sys.executable, '-c', ''])
+        ended.wait()
+        def mark(number, label, pid):
+            (folder / 'C43.{}-1'.format(number)).write_text('{}\n{}\n'.format(label, pid), encoding='utf-8')
+        def told(name):
+            return run({'hook_event_name': name, 'session_id': 'C43', 'cwd': str(self.project), 'prompt': 'x'}, 'private')
+        guard = TEXT['undone_names']['PreToolUse']
+        mark(1, guard, ended.pid)
+        mark(2, TEXT['undone_done'], '')
+        os.utime(folder / 'C43.2-1', (0, 0))
+        mark(3, TEXT['undone_names']['Stop'], os.getpid())
+        self.assertEqual(told('Stop'), {'systemMessage': TEXT['undone'].replace('{{names}}', guard)})
+        self.assertEqual(told('Stop'), {})
+        mark(4, guard, ended.pid)
+        self.assertEqual(context(told('UserPromptSubmit')), TEXT['undone'].replace('{{names}}', guard) + TEXT['trouble_ask'])
+        self.assertEqual([path.name for path in folder.glob('C43.*')], ['C43.3-1'])
+        # 每一種會擋、會交東西的事件都有名字；正常跑完的不留紀錄
+        hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
+        self.assertEqual(set(TEXT['undone_names']), set(hooks) - {'SessionEnd'})
 
     def plan_material(self, session, path):
         hook = load_hook()
@@ -562,15 +604,14 @@ class PlanFirst(unittest.TestCase):
         self.assertTrue(self.reason(self.write('P5', self.public / 'app.py', agent_id='a1')))
         self.assertEqual(self.write('P5', self.private / 'PLAN.md', agent_id='a1'), {})
 
-    def test_saved_plan_is_found_in_a_big_folder(self):
-        # 資料夾大到走不完（walk_limit），撞過、之後又改過的 PLAN 照樣算改過
+    def test_a_saved_plan_in_another_place_counts(self):
+        # 放在別的位置的 PLAN（不是專案規定的那幾處）：撞過、之後又改過的照樣算改過
         hook = load_hook()
         plan = self.project / 'deep' / 'PLAN.md'
         plan.parent.mkdir(parents=True)
         plan.write_text('x', encoding='utf-8')
-        hook['TEXT']['walk_limit'] = 0
         record = {hook['key_of'](plan): [str(plan)]}
-        self.assertEqual(hook['plans_in'](self.project), [])
+        self.assertEqual(hook['plans_in'](self.project, self.project / 'app.py'), [])
         self.assertEqual(hook['changed_plans'](str(self.project), 0.0, record, []), [str(plan)])
         self.assertEqual(hook['changed_plans'](str(self.project), 0.0, {}, []), [])
 
@@ -584,20 +625,18 @@ class PlanFirst(unittest.TestCase):
         self.assertEqual(hook['changed_plans'](str(self.project), same, {}, [str(plan)]), [str(plan)])
         self.assertEqual(hook['changed_plans'](str(self.project), same, {hook['key_of'](plan): [str(plan)]}, []), [str(plan)])
 
-    def test_a_held_plan_is_not_searched_for(self):
-        # 每改一個檔都會問有沒有 PLAN：讀過、寫過的就不掃資料夾；要找的時候不看 research、data、run
+    def test_plans_are_looked_for_only_where_they_belong(self):
+        # 只看專案規定放 PLAN 的位置：最上層、products/deploy/src/plugins 底下的每一格、要改的檔往上的每一層；不掃整個資料夾，專案再大也一樣快
         hook = load_hook()
-        for cell in TEXT['private_cells']:
-            self.put(self.private / cell / 'PLAN.md')
-        self.put(self.private / 'products' / 'Shop' / 'PLAN.md')
-        self.assertEqual([pathlib.Path(path).parent.name for path in hook['plans_in'](self.private) if pathlib.Path(path).parent != self.private], ['Shop'])
-        say('P9', '幫我加一個功能')
-        self.read('P9', self.private / 'products' / 'Shop' / 'PLAN.md')
-        def searched(*_):
+        old = WORK / 'plan-places'
+        wipe(old)
+        wanted = [old / 'PLAN.md', old / 'products' / 'Shop' / 'PLAN.md', old / 'deploy' / 'Server' / 'PLAN.md', old / 'src' / 'Site' / 'PLAN.md', old / 'docs' / 'guide' / 'PLAN.md']
+        [self.put(path) for path in wanted + [old / 'research' / 'a' / 'PLAN.md', old / 'node_modules' / 'x' / 'PLAN.md']]
+        def walked(*_):
             raise AssertionError('掃了資料夾')
-        hook['walk_files'] = searched
-        event = {'session_id': 'P9', 'tool_name': 'Write', 'cwd': str(self.project), 'tool_input': {'file_path': str(self.public / 'app.py')}}
-        self.assertEqual(hook['plan_first'](event), {})
+        real, os.walk = os.walk, walked
+        self.addCleanup(setattr, os, 'walk', real)
+        self.assertEqual(sorted(hook['plans_in'](old, old / 'docs' / 'guide' / 'more' / 'a.md')), sorted(map(str, wanted)))
 
     def test_outside_the_project_and_without_a_sentence_are_free(self):
         say('P2', '問題')
@@ -720,7 +759,7 @@ class PrivateHistory(unittest.TestCase):
         self.assertEqual(self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN)), {})
         told = self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN))
         self.assertIn(str(self.private), told['systemMessage'])
-        self.assertEqual(context(told), told['systemMessage'] + TEXT['unkept_ask'])
+        self.assertEqual(context(told), told['systemMessage'] + TEXT['trouble_ask'])
         self.assertFalse((self.private / '.git').exists())
         # 不用等下一則訊息：這一輪回覆結束時就顯示給使用者（不擋回覆），講過了不再講
         self.assertEqual(self.send('Stop', self.project), {'systemMessage': told['systemMessage']})

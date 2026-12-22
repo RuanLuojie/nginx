@@ -28,6 +28,10 @@ RUNNING = DATA / RUN['dir']
 CHECKED = DATA / RUN['checked']
 # private 還沒留成版的紀錄：一個 private 一個檔，請背景留版時寫上，留成了拿掉
 UNKEPT = DATA / TEXT['unkept_dir']
+# 每一個 hook 開始時放一份、做完拿掉：留著的就是沒做完的（例：超過時間上限被停掉）
+UNDONE = DATA / TEXT['undone_dir']
+# 每段對話的紀錄讀到哪裡、讀到的東西：下一次只讀新增的
+HEARD = DATA / TEXT['heard_dir']
 PLUGIN = HERE.parent
 VERSION = json.loads((PLUGIN / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))['version']
 MARKET = DATA.name.partition('-')[2]
@@ -140,7 +144,7 @@ def write_material(path, text):
 
 def forget(session):
     # 對話結束：這段對話記下的那一句話、撞過的 PLAN、材料檔（連同每一份 PLAN 的、改之前的 PLAN）、沒撞到的草稿都不用了；刪不掉的留著也只是佔一點空間，下次同一段對話會蓋掉
-    [remove(folder / (session + suffix)) for folder, suffix in ((TURNS, '.json'), (PLANS, '.json'), (MATERIALS, '.md'), (DRAFTS, '.md'))]
+    [remove(folder / (session + suffix)) for folder, suffix in ((TURNS, '.json'), (PLANS, '.json'), (MATERIALS, '.md'), (DRAFTS, '.md'), (HEARD, '.json'))]
     [remove(path) for folder in (MATERIALS, PLANS) for path in folder.glob(session + TEXT['plan_tag'] + '*.md')]
 
 
@@ -149,6 +153,13 @@ def mtime(path):
     with contextlib.suppress(OSError):
         return os.path.getmtime(path)
     return 0.0
+
+
+def size_of(path):
+    # <remarks>外部依賴缺陷：檔案不在、讀不到時丟 OSError；當成空的</remarks>
+    with contextlib.suppress(OSError):
+        return os.path.getsize(path)
+    return 0
 
 
 def parse_line(line):
@@ -346,7 +357,7 @@ def given(event):
 def sweep_marks():
     # 沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉
     limit = time.time() - RUN['keep_days'] * 86400
-    [drop(path) for path in filter(lambda path: mtime(path) < limit, files_in(RUNNING) + files_in(CHECKED) + files_in(UNKEPT))]
+    [drop(path) for path in filter(lambda path: mtime(path) < limit, files_in(RUNNING) + files_in(CHECKED) + files_in(UNKEPT) + files_in(UNDONE) + files_in(HEARD))]
 
 
 def unmark_running(event):
@@ -472,20 +483,13 @@ def now_iso():
     return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime())
 
 
-def walk_files(root, skip=()):
-    # root 底下的每一個檔，跳過 .git 和直接放在 root 底下、名字在 skip 的資料夾；os.walk 碰到讀不到的資料夾會略過，不丟例外
-    for folder, subfolders, names in os.walk(root):
-        passed = {True: ('.git', *skip), False: ('.git',)}[folder == str(root)]
-        subfolders[:] = list(filter(lambda name: name not in passed, subfolders))
-        yield from (os.path.join(folder, name) for name in names)
-
-
-def transcript_lines(event):
-    # 對話紀錄裡用得到的行：使用者的、叫工具的。一行一行讀，不整份放進記憶體：紀錄會長到幾百 MB，整份讀成字要好幾 GB
+def transcript_lines(path, start):
+    # 對話紀錄從第 start 個 byte 起的每一行，一行一行讀，不整份放進記憶體：紀錄會長到幾百 MB。還沒寫完的最後一行不給
     # <remarks>外部依賴缺陷：檔案不在、讀不到時丟 OSError；讀到哪裡算到哪裡</remarks>
     with contextlib.suppress(OSError):
-        with open(event.get('transcript_path', ''), 'rb') as record:
-            yield from filter(lambda line: any([b'"user"' in line, b'"tool_use"' in line]), record)
+        with open(path, 'rb') as record:
+            record.seek(start)
+            yield from filter(lambda line: line.endswith(b'\n'), record)
 
 
 def dicts(items):
@@ -525,12 +529,25 @@ def written_files(entry):
 
 
 def heard(event, iso):
-    # 對話紀錄只讀一遍，拿出：使用者在這段對話打的每一句（從舊到新）、iso 之後用 Write、Edit 改過的檔（同一個只列一次）
-    def gist(entry):
-        return ({True: words_of, False: lambda entry: ''}[typed_by_user(entry)](entry),
-                {True: written_files, False: lambda entry: []}[str(entry.get('timestamp', '')) >= iso](entry))
-    gists = list(map(gist, map(parse_line, transcript_lines(event))))
-    return list(filter(None, (words for words, files in gists))), list(dict.fromkeys(path for words, files in gists for path in files))
+    # 使用者在這段對話打的每一句（從舊到新）、iso 之後用 Write、Edit 改過的檔（同一個只列一次）。
+    # 對話紀錄只讀上一次之後新增的，讀過的記在 HEARD：對話再長，每一次要讀的都只有一點。紀錄變短了（換了一份）就從頭讀
+    place, path = HEARD / (session_name(event) + '.json'), str(event.get('transcript_path', ''))
+    fresh = {'path': path, 'size': 0, 'typed': [], 'written': []}
+    before = dict(fresh, **read_object(place))
+    before = {True: before, False: fresh}[all([before['path'] == path, before['size'] <= size_of(path)])]
+    def gist(line):
+        # 使用者的、叫工具的那幾行才解析
+        entry = {True: parse_line, False: lambda line: {}}[any([b'"user"' in line, b'"tool_use"' in line])](line)
+        return (len(line), {True: words_of, False: lambda entry: ''}[typed_by_user(entry)](entry),
+                [[str(entry.get('timestamp', '')), file] for file in written_files(entry)])
+    gists = list(map(gist, transcript_lines(path, before['size'])))
+    typed = before['typed'] + list(filter(None, (words for size, words, files in gists)))
+    written = list(filter(lambda pair: pair[0] >= iso, before['written'] + [pair for size, words, files in gists for pair in files]))
+    after = {'path': path, 'size': before['size'] + sum(size for size, words, files in gists), 'typed': typed, 'written': written}
+    beside = HEARD / '{}.{}'.format(session_name(event), os.getpid())
+    note(beside, [json.dumps(after, ensure_ascii=False)])
+    carry(os.replace, beside, place)
+    return typed, list(dict.fromkeys(file for stamp, file in written))
 
 
 def bullets(items, empty):
@@ -644,13 +661,13 @@ def block(reason):
 def stopped(event):
     # 父 AI 要結束回覆：這一句話還沒撞過草稿就擋下，叫它先存草稿；撞過了就放行，照撞的結果改好的定稿不再撞第二次；
     # 沒記到使用者這一句話就不擋。這一句話的草稿存了、卻還在（處理好的會刪掉）：存好時那個 hook 沒做完（例：超過時間上限被停掉），
-    # 現在補做，擋下時交材料，不叫它重存；也顯示給使用者
+    # 現在補做，擋下時交材料，不叫它重存；沒做完這件事由管 private 的那個 hook 講
     session = str(event.get('session_id', ''))
     turn = load_turn(session)
     draft = DRAFTS / (session + '.md')
     def late():
         done = collide_draft(event, draft)['hookSpecificOutput']['additionalContext']
-        return {**block(TEXT['stop_late'] + done), 'systemMessage': TEXT['late_shown']}
+        return block(TEXT['stop_late'] + done)
     rows = [(lambda: any([not turn, turn.get('collided')]), dict),
             (lambda: mtime(draft) >= turn['time'], late),
             (lambda: True, lambda: block(fill(TEXT['stop_draft'], draft=draft)))]
@@ -764,17 +781,50 @@ def unkept_text(failed):
     return fill(TEXT['unkept'], folders='、'.join(map(str, failed)))
 
 
+def begin(event):
+    # 一個 hook 開始做事：放一份紀錄，寫是哪一種檢查、自己的行程編號；做完寫上做完了、拿掉（拿不掉也看得出做完了）
+    mark = UNDONE / '{}.{}-{}'.format(session_name(event), time.time_ns(), os.getpid())
+    label = TEXT['undone_names'].get(event.get('hook_event_name', ''), '')
+    {True: lambda: note(mark, [label, str(os.getpid())]), False: dict}[all([bool(label), not removed()])]()
+    return mark
+
+
+def finish(mark):
+    {True: lambda: note(mark, [TEXT['undone_done']]), False: dict}[os.path.exists(mark)]()
+    drop(mark)
+
+
+def take_undone(event):
+    # 這段對話沒做完的檢查，各是哪一種；看過的紀錄拿掉，一次只講一次。還在跑的、剛開始還沒寫好的不算
+    def running(mark):
+        label, pid = (read_text(mark).splitlines() + ['', ''])[:2]
+        return {True: lambda: alive(int(pid)), False: lambda: mtime(mark) > time.time() - TEXT['unkept_grace']}[pid.isdigit()]()
+    def state(mark):
+        return (read_text(mark).splitlines() + [''])[0]
+    stopped_marks = list(itertools.filterfalse(running, UNDONE.glob(session_name(event) + '.*')))
+    names = list(filter(lambda name: name not in ('', TEXT['undone_done']), map(state, stopped_marks)))
+    [drop(mark) for mark in stopped_marks]
+    return list(dict.fromkeys(names))
+
+
+def troubles(event, failed):
+    # 沒做成的事，講給使用者聽的字：哪個資料夾的版本紀錄沒留成、哪一種檢查沒做完；都沒有就是空的
+    undone = take_undone(event)
+    rows = [(bool(failed), lambda: unkept_text(failed)), (bool(undone), lambda: fill(TEXT['undone'], names='、'.join(undone)))]
+    return '\n'.join(text() for happened, text in filter(lambda row: row[0], rows))
+
+
 def private_arrived(event):
-    # 一則訊息送進對話（使用者打的、別的對話傳來的都算）：先看之前有沒有沒留成的，再請背景留一版；沒留成的顯示給使用者，也交給 Claude
+    # 一則訊息送進對話（使用者打的、別的對話傳來的都算）：先看之前有沒有沒留成的，再請背景留一版；沒做成的事顯示給使用者，也交給 Claude
     failed = list(filter(lambda private: any([take_unkept(private), not start_keep(private)]), privates(str(event.get('cwd', '')))))
-    text = unkept_text(failed)
-    return {True: {'systemMessage': text, 'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text + TEXT['unkept_ask']}}, False: {}}[bool(failed)]
+    text = troubles(event, failed)
+    return {True: {'systemMessage': text, 'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text + TEXT['trouble_ask']}}, False: {}}[bool(text)]
 
 
 def private_replied(event):
-    # 一輪回覆結束：這一輪請背景留的那一版已經知道沒留成，當下就顯示給使用者，不等下一則訊息；還在留的等它，下一則訊息再看
-    failed = list(filter(take_unkept, privates(str(event.get('cwd', '')))))
-    return {True: {'systemMessage': unkept_text(failed)}, False: {}}[bool(failed)]
+    # 一輪回覆結束：這一輪已經知道沒做成的事，當下就顯示給使用者，不等下一則訊息；還在做的等它，下一則訊息再看
+    text = troubles(event, list(filter(take_unkept, privates(str(event.get('cwd', ''))))))
+    return {True: {'systemMessage': text}, False: {}}[bool(text)]
 
 
 def project_root(path, cwd):
@@ -783,10 +833,13 @@ def project_root(path, cwd):
     return next(found, pathlib.Path(cwd))
 
 
-def plans_in(folder):
-    # folder 底下的每一份 PLAN：最多看 walk_limit 個檔；private 才有的格（research、data、run：檔多，又不放 PLAN）不看
-    skip = {True: TEXT['private_cells'], False: ()}[pathlib.Path(folder).name == TEXT['private_dir']]
-    return list(filter(is_plan, itertools.islice(walk_files(folder, skip), TEXT['walk_limit'])))
+def plans_in(folder, target):
+    # 一個專案放 PLAN 的位置，有的才列：專案（分兩格的是 private）最上層、每一種格子底下的每一格、要改的檔往上的每一層。
+    # 位置是專案結構規定好的，直接看那幾處，不掃整個資料夾：專案再大也一樣快
+    root = pathlib.Path(folder)
+    cells = [place for cell in TEXT['plan_cells'] for place in files_in(root / cell)]
+    above = filter(lambda place: under(place, root), pathlib.Path(target).parents)
+    return list(dict.fromkeys(str(plan) for plan in filter(os.path.isfile, (place / TEXT['plan_file'] for place in [root, *cells, *above]))))
 
 
 def changed_plans(cwd, since, record, plans):
@@ -833,13 +886,13 @@ def plan_first(event):
         allowed = {3: lambda: parts[2] in TEXT['product_files']}.get(len(parts), lambda: (parts[2:3] + ('',))[0] in targets)()
         return all([bool(split), under(target, public), len(parts) >= 3, parts[0] == TEXT['products_dir'], not pathlib.Path(target).exists(), not allowed])
     def searched():
-        # 手上沒有這個專案的 PLAN：到資料夾裡找
-        plans = sorted(plans_in(private))
+        # 手上沒有這個專案的 PLAN：看它該在的位置
+        plans = sorted(plans_in(private, target))
         changed = changed_plans(private, turn['time'], plan_record(session), plans)
         reason = fill(TEXT['plan_first_denied'], project={True: public.parent, False: public}[bool(split)].name, plans=bullets(plans, fill(TEXT['no_project_plans'], folder=private)))
         return {True: dict, False: lambda: deny(reason)}[bool(changed)]()
     def checked():
-        # 讀過、寫過的就放行，不掃資料夾：每改一個檔都會走到這裡
+        # 讀過、寫過的就放行
         held = any(under(value[0], private) for value in plan_record(session).values())
         return {True: dict, False: searched}[held]()
     rows = [(not all([asked, inside]), dict),
@@ -967,7 +1020,10 @@ def handle(event):
 
 def answer():
     # 輸入照 UTF-8 讀（Windows 的預設編碼不是 UTF-8）；輸出用 ASCII 跳脫，任何系統的編碼都寫得出去
-    print(json.dumps(handle(read_event(sys.stdin.buffer.read().decode('utf-8', 'replace')))))
+    event = read_event(sys.stdin.buffer.read().decode('utf-8', 'replace'))
+    mark = begin(event)
+    print(json.dumps(handle(event)), flush=True)
+    finish(mark)
 
 
 {'keep': keeper}.get(MODE, answer)()
