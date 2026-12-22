@@ -1,7 +1,7 @@
 {
   "name": "ssot",
   "displayName": "Single Source of Truth (SSOT)",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "ssot：知識庫。對話快被壓縮、對話結束時，在背景用 Sonnet 5.5 把你定下的事整理成知識；Claude 讀檔、改檔之前，把相關的知識交給它。",
   "author": {
     "name": "RuanLuojie",
