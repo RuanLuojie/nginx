@@ -1,5 +1,5 @@
 # wei 的測試：hook 在每種事件給的東西、清掉 stress 留下的東西、宣告檔、不開子 AI、程式不用分支語法。不開 Claude，不花額度
-import ast, atexit, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, unittest
+import ast, atexit, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, unittest, unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOOK = ROOT / 'hooks' / 'wei.py'
@@ -144,7 +144,9 @@ def load_hook():
     source = HOOK.read_text(encoding='utf-8').rstrip().rsplit('\n', 1)[0]
     space = {'__file__': str(HOOK), '__name__': 'wei'}
     argv, sys.argv = sys.argv, [str(HOOK)]
-    exec(compile(source, str(HOOK), 'exec'), space)
+    # 資料也寫到測試自己的資料夾，不碰這台真的那一份
+    with unittest.mock.patch.dict(os.environ, {'CLAUDE_PLUGIN_DATA': str(DATA)}):
+        exec(compile(source, str(HOOK), 'exec'), space)
     sys.argv = argv
     return space
 

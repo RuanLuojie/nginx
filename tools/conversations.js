@@ -51,6 +51,9 @@ function conversations() {
   }).filter(Boolean);
 }
 
+// 紀錄裡寫的送訊息的人 → 表上寫的字；不在這裡的（例：背景工作做完的通知）照列，但不算看過使用者打字或別的對話傳來
+const senders = { human: '使用者打字', peer: '別的對話傳來' };
+
 // 紀錄檔一行一筆，一筆一筆交出來。只照 \n 切：內容裡可能有別的換行字元（例：U+2028），readline 連那些也切；
 // 分段讀：檔可能大到放不進一個字串；最後一行可能還沒寫完，不讀
 function* records(file) {
@@ -91,10 +94,10 @@ function after(session, since) {
     if (found.message) { found.given.push(...given(kept)); continue; }
     const content = entry.message && entry.message.content;
     const text = typeof content === 'string' ? content : (content || []).filter(item => item.type === 'text').map(item => item.text).join('\n');
-    // 別的對話傳來的訊息跟 Claude Code 自己塞的字一樣標成 isMeta，看標籤分出來
-    const relayed = /<cross-session-message/.test(text);
-    if (entry.type === 'user' && (relayed || !entry.isMeta) && !entry.isCompactSummary && text && time >= since) {
-      found.message = { time, cwd: entry.cwd, from: relayed ? '別的對話傳來' : '使用者打字' };
+    // 誰送來的，紀錄自己寫著（origin.kind）；沒寫的是 Claude Code 自己塞的字（例：hook 擋下時的提醒、壓縮後的摘要），不是送進來的訊息
+    const sender = (entry.origin || {}).kind;
+    if (entry.type === 'user' && sender && text && time >= since) {
+      found.message = { time, cwd: entry.cwd, from: senders[sender] || `通知（${sender}）` };
       for (let earlier = entries.get(entry.parentUuid); earlier; earlier = entries.get(earlier.parent)) found.given.push(...given(earlier));
     }
   }
