@@ -1,5 +1,5 @@
 #!/bin/sh
-# disegno 的程式（macOS、Linux）：看這台是哪種系統、哪種 CPU，啟動外掛裡對應的那一支，參數原樣帶過去。
+# disegno 的程式（Linux）：看這台是哪種系統、哪種 CPU，啟動外掛裡對應的那一支，參數原樣帶過去。
 # Windows 不經過這支：Claude Code 直接啟動同一個資料夾的 disegno.exe。平台名照 tools/runtime/runtime.json。
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 system=$(uname -s)
@@ -10,7 +10,6 @@ case "$machine" in
   *) cpu=$machine ;;
 esac
 case "$system" in
-  Darwin) platform=mac-$cpu ;;
   Linux)
     libc=glibc
     ls /lib/ld-musl-* >/dev/null 2>&1 && libc=musl

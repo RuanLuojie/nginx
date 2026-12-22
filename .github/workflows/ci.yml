@@ -8,7 +8,8 @@
 #   - 有外掛的檔改了但 version 沒升（或降了）→ 整次不發布，列出是哪個外掛；使用者的 Claude Code 只看 version 判斷有沒有新版，沒升版的改動不能混出去。
 #   - 外掛都沒改 → 不發布（只改了根目錄的 README、市集清單的，跟下一次發布一起出去）。
 # 要發布：驗收好以後把那個外掛 plugin.json 的 version 升上去再推。
-# 開 PR 到 dev 跑測試、打包和各平台的檢查，不發布。單元測試用跟本機一樣的 Docker 映像（python:3-alpine），背景 AI 和 claude 都是假的，不花額度。
+# 開 PR 到 dev 跑測試、打包和各平台的檢查，不發布。單元測試裡背景 AI 和 claude 都是假的，不花額度。
+# 這裡是確認，不是第一次驗：推之前「測試」這個工作跑的每一組測試已經在本機的 Linux 容器和 Windows 跑過（tools/prepush.sh，git 推之前自己叫），沒過推不上來。
 name: 測試與發布
 
 on:
@@ -69,11 +70,12 @@ jobs:
           dotnet publish ${{ matrix.program.project }} -c Release -r ${{ matrix.platform.rid }} -o "$RUNNER_TEMP/build"
           mkdir -p "$RUNNER_TEMP/program" && cp "$RUNNER_TEMP/build/${{ matrix.program.name }}.exe" "$RUNNER_TEMP/program/"
 
-      - name: 編（macOS、Linux）
+      - name: 編（Linux）
         if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.name != 'windows-x64' && !matrix.platform.container }}
         shell: bash
         run: |
-          if [ "$(uname -s)" = Linux ]; then sudo apt-get install -y -qq clang zlib1g-dev > /dev/null; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang zlib1g-dev > /dev/null
           dotnet publish ${{ matrix.program.project }} -c Release -r ${{ matrix.platform.rid }} -o "$RUNNER_TEMP/build"
           mkdir -p "$RUNNER_TEMP/program" && cp "$RUNNER_TEMP/build/${{ matrix.program.name }}" "$RUNNER_TEMP/program/"
 
@@ -122,6 +124,7 @@ jobs:
       - name: 編 disegno
         shell: bash
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y -qq clang zlib1g-dev > /dev/null
           dotnet publish plugins/disegno/src/Disegno -c Release -r linux-x64 -o "$RUNNER_TEMP/disegno"
           mkdir -p plugins/disegno/bin/linux-glibc-x64 && cp "$RUNNER_TEMP/disegno/disegno" plugins/disegno/bin/linux-glibc-x64/
@@ -136,7 +139,7 @@ jobs:
             if ls "${plugin}tests"/test_*.py > /dev/null 2>&1 && ls -d "${plugin}"bin/*/ > /dev/null 2>&1; then
               python3 -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
             elif ls "${plugin}tests"/test_*.py > /dev/null 2>&1; then
-              docker run --rm -v "$PWD:/repo" -w /repo python:3-alpine \
+              docker run --rm -v "$PWD:/repo" -w /repo python:3.12-alpine \
                 python -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
             fi
             if ls "${plugin}tests"/*.csproj > /dev/null 2>&1; then
@@ -148,27 +151,11 @@ jobs:
       # marketplace.json 列的每個外掛：plugin.json 的 name 跟清單一樣、version 是 x.y.z；hooks.json、.mcp.json 有的話要是 JSON
       - name: 檢查宣告檔
         shell: bash
-        run: |
-          node -e '
-            const fs = require("fs");
-            const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
-            const errors = [];
-            for (const plugin of market.plugins) {
-              const manifest = JSON.parse(fs.readFileSync(`${plugin.source}/.claude-plugin/plugin.json`, "utf8"));
-              if (manifest.name !== plugin.name) errors.push(`${plugin.source}: plugin.json 的 name 是 ${manifest.name}，清單寫 ${plugin.name}`);
-              if (!/^\d+\.\d+\.\d+$/.test(manifest.version || "")) errors.push(`${plugin.source}: version 不是 x.y.z（${manifest.version}）`);
-              for (const extra of ["hooks/hooks.json", ".mcp.json"]) {
-                const path = `${plugin.source}/${extra}`;
-                if (fs.existsSync(path)) JSON.parse(fs.readFileSync(path, "utf8"));
-              }
-            }
-            errors.forEach(error => console.log(`::error::${error}`));
-            process.exit(errors.length ? 1 : 0);
-          '
+        run: node tools/manifests.js
 
   # 挑出要發布的檔，再把 wei 自帶的 Python 放進去（tools/runtime/build.sh）；打成一包給下面的檢查和發布用
   # 打成 git（bundle），下面每台機器用 git clone 拿檔，跟使用者從市集裝外掛一樣（Claude Code 是 git clone 再複製）；
-  # git 也會留住 macOS、Linux 的 runtime/python 要的執行權限（GitHub 的成品上傳會弄丟）
+  # git 也會留住 Linux 的 runtime/python 要的執行權限（GitHub 的成品上傳會弄丟）
   build:
     name: 打包
     needs: [test, programs]

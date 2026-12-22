@@ -540,6 +540,17 @@ class PlanFirst(unittest.TestCase):
         self.assertEqual(hook['changed_plans'](str(self.project), 0.0, record), [str(plan)])
         self.assertEqual(hook['changed_plans'](str(self.project), 0.0, {}), [])
 
+    def test_a_file_changed_in_the_same_tick_as_the_sentence_counts(self):
+        # 檔案時間是一格一格跳的（Linux 一格 4 毫秒）：記下那句話之後馬上改的檔，修改時間會跟那句話一樣，也要算這一句話之後改的
+        hook = load_hook()
+        plan = self.project / 'deep' / 'PLAN.md'
+        plan.parent.mkdir(parents=True)
+        plan.write_text('x', encoding='utf-8')
+        same = os.path.getmtime(plan)
+        self.assertEqual(hook['newer_files'](str(self.project), same), [str(plan)])
+        hook['TEXT']['walk_limit'] = 0
+        self.assertEqual(hook['changed_plans'](str(self.project), same, {hook['key_of'](plan): [str(plan)]}), [str(plan)])
+
     def test_outside_the_project_and_without_a_sentence_are_free(self):
         say('P2', '問題')
         self.assertEqual(self.write('P2', WORK / 'scratch' / 'a.txt'), {})
@@ -689,7 +700,7 @@ class Declarations(unittest.TestCase):
         for event in hooks.values():
             for group in event:
                 for hook in group['hooks']:
-                    # 用外掛自帶的 Python：exec 形式，Windows 找到 runtime/python.exe，macOS、Linux 跑 runtime/python 那支 sh 腳本
+                    # 用外掛自帶的 Python：exec 形式，Windows 找到 runtime/python.exe，Linux 跑 runtime/python 那支 sh 腳本
                     self.assertEqual(hook['command'], '${CLAUDE_PLUGIN_ROOT}/runtime/python')
                     self.assertEqual(hook['args'][:3], ['-I', '-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py'])
         writers = '^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$'
@@ -719,7 +730,7 @@ class Declarations(unittest.TestCase):
         self.assertNotIn('\r', launcher)
         spec = json.loads((ROOT.parent.parent / 'tools' / 'runtime' / 'runtime.json').read_text(encoding='utf-8'))
         names = {platform['name'] for platform in spec['platforms']}
-        self.assertEqual(names, {'windows-x64', 'mac-arm64', 'mac-x64', 'linux-glibc-x64', 'linux-glibc-arm64', 'linux-musl-x64', 'linux-musl-arm64'})
+        self.assertEqual(names, {'windows-x64', 'linux-glibc-x64', 'linux-glibc-arm64', 'linux-musl-x64', 'linux-musl-arm64'})
         self.assertIn('bin/python3.12', launcher)
 
     def test_no_sub_ai(self):

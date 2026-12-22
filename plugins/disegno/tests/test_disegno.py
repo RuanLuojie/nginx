@@ -3,7 +3,7 @@
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-# Windows 直接啟動 disegno.exe；macOS、Linux 經過 bin/disegno 這支腳本挑平台，跟 Claude Code 啟動的方式一樣
+# Windows 直接啟動 disegno.exe；Linux 經過 bin/disegno 這支腳本挑平台，跟 Claude Code 啟動的方式一樣
 HOOK = [str(ROOT / 'bin' / {'nt': 'disegno.exe'}.get(os.name, 'disegno'))]
 TEXT = json.loads((ROOT / 'text' / 'disegno.json').read_text(encoding='utf-8'))
 RULES = sorted((ROOT / TEXT['rules_dir']).glob('*.md'))

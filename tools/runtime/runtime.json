@@ -12,26 +12,6 @@
       "rid": "win-x64"
     },
     {
-      "name": "mac-arm64",
-      "file": "cpython-3.12.16+20261201-aarch64-apple-darwin-install_only_stripped.tar.gz",
-      "sha256": "36a3944fac60849b70a557f7b3ae6bbe71ffd8776a903b836e9517067de83f65",
-      "runner": "macos-26",
-      "os": "macOS",
-      "versions": "26",
-      "arch": "Apple 晶片",
-      "rid": "osx-arm64"
-    },
-    {
-      "name": "mac-x64",
-      "file": "cpython-3.12.16+20261201-x86_64-apple-darwin-install_only_stripped.tar.gz",
-      "sha256": "67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607",
-      "runner": "macos-26-intel",
-      "os": "macOS",
-      "versions": "26",
-      "arch": "Intel",
-      "rid": "osx-x64"
-    },
-    {
       "name": "linux-glibc-x64",
       "file": "cpython-3.12.16+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
       "sha256": "9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617",

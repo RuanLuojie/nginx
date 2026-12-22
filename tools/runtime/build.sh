@@ -48,7 +48,7 @@ EOF
 echo "wei 用到 $(wc -l < "$work/modules.txt") 個標準函式庫檔"
 
 # 照平台挑檔放進外掛
-rm -rf "$plugin/runtime/windows-x64" "$plugin"/runtime/mac-* "$plugin"/runtime/linux-* "$plugin/runtime/python.exe" "$plugin/runtime/Lib" "$plugin/runtime/DLLs"
+rm -rf "$plugin/runtime/windows-x64" "$plugin"/runtime/linux-* "$plugin/runtime/python.exe" "$plugin/runtime/Lib" "$plugin/runtime/DLLs"
 while read -r name file sha; do
   src="$work/$name"
   case "$name" in
@@ -77,6 +77,6 @@ while read -r name file sha; do
   find "$dest" -name __pycache__ -prune -exec rm -rf {} +
   echo "$name：$(du -sh "$dest" | cut -f1)"
 done < "$work/platforms.txt"
-# macOS、Linux 要能直接執行：選平台的腳本和每一份 Python
+# Linux 要能直接執行：選平台的腳本和每一份 Python
 chmod +x "$plugin/runtime/python" "$plugin"/runtime/*/bin/python3.12
 echo "runtime 合計：$(du -sh "$plugin/runtime" | cut -f1)"

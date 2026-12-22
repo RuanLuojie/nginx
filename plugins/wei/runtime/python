@@ -1,5 +1,5 @@
 #!/bin/sh
-# wei 自帶的 Python（macOS、Linux）：看這台是哪種系統、哪種 CPU，啟動外掛裡對應的那一份，參數原樣帶過去。
+# wei 自帶的 Python（Linux）：看這台是哪種系統、哪種 CPU，啟動外掛裡對應的那一份，參數原樣帶過去。
 # Windows 不經過這支：Claude Code 直接啟動同一個資料夾的 python.exe。
 # 平台名照 tools/runtime/runtime.json；啟動的是 bin/python3.12，不是 python3（那是連結，在 Windows 上解開會壞）。
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -11,7 +11,6 @@ case "$machine" in
   *) cpu=$machine ;;
 esac
 case "$system" in
-  Darwin) platform=mac-$cpu ;;
   Linux)
     libc=glibc
     ls /lib/ld-musl-* >/dev/null 2>&1 && libc=musl

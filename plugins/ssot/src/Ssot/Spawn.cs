@@ -8,10 +8,10 @@ internal static partial class Spawn
 {
     const uint DetachedProcess = 0x00000008, NewProcessGroup = 0x00000200, NoWindow = 0x08000000, BreakawayFromJob = 0x01000000, UnicodeEnvironment = 0x00000400;
 
-    /// <summary>每種系統怎麼開：Windows 用 CreateProcess；macOS、Linux 用 Process</summary>
+    /// <summary>每種系統怎麼開：Windows 用 CreateProcess；Linux 用 Process</summary>
     static readonly Dictionary<bool, Action<string, string[], string>> Starters = new() { [true] = OnWindows, [false] = OnUnix };
 
-    /// <summary>每種系統怎麼離開 hook 的工作階段：macOS、Linux 開新的工作階段；Windows 開的時候已經脫鉤，不用做</summary>
+    /// <summary>每種系統怎麼離開 hook 的工作階段：Linux 開新的工作階段；Windows 開的時候已經脫鉤，不用做</summary>
     static readonly Dictionary<bool, Action> Leavers = new() { [true] = Rule.Nothing, [false] = () => Edge.Guard(() => SetSid()) };
 
     /// <summary>用同一支程式開背景工作；開不起來就算了（下次開對話時補整理）</summary>
@@ -20,7 +20,7 @@ internal static partial class Spawn
     public static void Detached(string[] arguments, string folder) =>
         Edge.Guard(() => Starters[OperatingSystem.IsWindows()](Environment.ProcessPath!, arguments, folder));
 
-    /// <summary>背景工作一開始呼叫：macOS、Linux 開新的工作階段，不跟著 hook 被關</summary>
+    /// <summary>背景工作一開始呼叫：Linux 開新的工作階段，不跟著 hook 被關</summary>
     public static void LeaveSession() => Leavers[OperatingSystem.IsWindows()]();
 
     /// <summary>
@@ -34,7 +34,7 @@ internal static partial class Spawn
             .Any(flags => Start(line, folder, flags));
     }
 
-    /// <summary>macOS、Linux：輸出入接到新的管線，不佔住 hook 的；背景工作一開始自己開新的工作階段（LeaveSession）</summary>
+    /// <summary>Linux：輸出入接到新的管線，不佔住 hook 的；背景工作一開始自己開新的工作階段（LeaveSession）</summary>
     static void OnUnix(string program, string[] arguments, string folder)
     {
         var start = new ProcessStartInfo(program) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = folder };

@@ -51,7 +51,7 @@ internal sealed class Organizer
     public void Run(string sessionId)
     {
         Directory.CreateDirectory(place.Jobs);
-        using var held = Edge.Guard(() => new FileStream(Path.Combine(place.Jobs, Session.SafeName(sessionId) + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Delete), (FileStream?)null);
+        using var held = Edge.Guard(() => new FileStream(Path.Combine(place.Jobs, Session.SafeName(sessionId) + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, Store.LockShare), (FileStream?)null);
         var job = Rule.Pick(held != null, () => Job.Read(place, sessionId), () => null);
         foreach (var found in new[] { job }.Where(found => found != null))
             Rule.Pick(File.Exists(found!.Transcript), () => Work(sessionId, found), () => File.Delete(Job.PathOf(place, sessionId)));

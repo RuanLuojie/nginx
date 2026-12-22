@@ -174,11 +174,18 @@ internal static class Store
     /// <summary>拿著知識庫的鎖做一件事（同時只有一支程式在改知識庫）；拿不到就等，最多等兩分鐘，還拿不到就照樣做</summary>
     public static T Locked<T>(Place place, Func<T> work) => Held(place, place.Lock, 1200, 100, work);
 
+    /// <summary>
+    /// 鎖檔怎麼開：同時只有一支拿得到，而且鎖著的時候資料夾刪得掉（移除外掛時 Claude Code 要刪資料資料夾）。
+    /// Windows 要寫「允許刪除」才刪得掉，而且照樣只有一支開得起來；Linux 鎖著的檔本來就刪得掉，
+    /// 而且那邊只有「不分享」才是獨占的鎖，寫成別的會變成大家都拿得到
+    /// </summary>
+    public static FileShare LockShare => new Dictionary<bool, FileShare> { [true] = FileShare.Delete, [false] = FileShare.None }[OperatingSystem.IsWindows()];
+
     /// <summary>拿著一個鎖檔做一件事；拿不到就等，最多試 times 次、每次等 pause 毫秒，還拿不到就照樣做</summary>
     public static T Held<T>(Place place, string lockFile, int times, int pause, Func<T> work)
     {
         Directory.CreateDirectory(place.Kb);
-        using var held = Edge.Until(() => Edge.Guard(() => new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Delete), (FileStream?)null), times, pause);
+        using var held = Edge.Until(() => Edge.Guard(() => new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, LockShare), (FileStream?)null), times, pause);
         return work();
     }
 

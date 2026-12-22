@@ -20,19 +20,17 @@
 | 作業系統 | 測過的版本 | 架構 |
 |---|---|---|
 | Windows | 11、Server 2025 | x64 |
-| macOS | 26 | Apple 晶片、Intel |
 | Ubuntu | 24.04 | x64、ARM64 |
 | Alpine Linux | 3.20 | x64、ARM64 |
 
-32 位元的系統不能用。
+macOS、32 位元的系統不能用。
 
 不知道自己的電腦是哪一種架構：
 
 - Windows：設定 → 系統 → 關於 → 系統類型
-- Mac：左上角蘋果 → 關於這台 Mac → 晶片
 - Linux：終端機輸入 `uname -m`，`x86_64` 是 x64，`aarch64` 是 ARM64
 
-wei 裝好約佔 160 MB，不會動你電腦上原本的 Python；ssot 裝好約佔 130 MB（向量模型約 96 MB）；disegno 裝好約佔 20 MB。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
+wei 裝好約佔 120 MB，不會動你電腦上原本的 Python；ssot 裝好約佔 115 MB（向量模型約 96 MB）；disegno 裝好約佔 15 MB。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
 
 ## 安裝
 
@@ -86,7 +84,7 @@ wei 裝好約佔 160 MB，不會動你電腦上原本的 Python；ssot 裝好約
    Remove-Item -Recurse -Force "$HOME\.claude\plugins\cache\nginx"
    ```
 
-   macOS、Linux：
+   Linux：
 
    ```
    rm -rf ~/.claude/plugins/cache/nginx

@@ -383,8 +383,9 @@ def walk_files(root):
 
 
 def newer_files(root, since):
-    # root 底下修改時間比 since 新的檔；最多看 walk_limit 個檔，大資料夾也不會讓回覆卡住
-    return list(filter(lambda path: mtime(path) > since, itertools.islice(walk_files(root), TEXT['walk_limit'])))
+    # root 底下 since 之後改過的檔；最多看 walk_limit 個檔，大資料夾也不會讓回覆卡住
+    # 修改時間跟 since 一樣的也算：作業系統記檔案時間是一格一格跳的（Linux 一格 4 毫秒），記下那句話之後馬上改的檔會落在同一格
+    return list(filter(lambda path: mtime(path) >= since, itertools.islice(walk_files(root), TEXT['walk_limit'])))
 
 
 def entries_since(event, iso):
@@ -588,7 +589,7 @@ def project_root(path, cwd):
 def changed_plans(cwd, since, record):
     # 這一句話之後 cwd 底下改過的每一份 PLAN：找得到的檔（最多看 walk_limit 個），加上撞過、之後又改過的（大資料夾也找得到）；同一份只算一次
     walked = filter(is_plan, newer_files(cwd, since))
-    saved = filter(lambda path: all([under(path, pathlib.Path(cwd)), mtime(path) > since]), (value[0] for value in record.values()))
+    saved = filter(lambda path: all([under(path, pathlib.Path(cwd)), mtime(path) >= since]), (value[0] for value in record.values()))
     named = {}
     [named.setdefault(key_of(path), path) for path in itertools.chain(walked, saved)]
     return list(named.values())

@@ -39,7 +39,7 @@
 
 3. 開新的對話，或在對話裡輸入 `/reload-plugins`。
 
-不用裝 Python 或 .NET。支援的系統跟 wei 一樣（Windows x64、macOS、Ubuntu、Alpine Linux），見[市集的說明](../../README.md)。
+不用裝 Python 或 .NET。支援的系統跟 wei 一樣（Windows x64、Ubuntu、Alpine Linux），見[市集的說明](../../README.md)。
 
 ## 從舊版更新
 

@@ -1,0 +1,3 @@
+#!/bin/sh
+# git 要推之前自己跑：自動建置會跑的測試先在這台電腦跑完，沒過就不推（tools/prepush.sh）
+exec sh tools/prepush.sh
