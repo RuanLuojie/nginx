@@ -120,7 +120,9 @@ function rules(session, given) {
 
 // private 留版了沒：對話開在分兩格的專案裡才看；那一則訊息之後有新的一版，或沒有還沒留的變動
 function kept(message) {
-  const project = [message.cwd, path.dirname(message.cwd || '')].find(folder => folder && fs.existsSync(path.join(folder, 'public')) && fs.existsSync(path.join(folder, 'private')));
+  // 那一則訊息當時所在的資料夾，一路往上找（對話做事時會換到專案裡面的資料夾，例：private/research/<題目>）
+  const above = folder => (path.dirname(folder) === folder ? [folder] : [folder, ...above(path.dirname(folder))]);
+  const project = above(message.cwd || '/').find(folder => fs.existsSync(path.join(folder, 'public')) && fs.existsSync(path.join(folder, 'private')));
   if (!project) return { ok: true, text: '這個專案沒有分兩格' };
   const git = (...words) => { try { return execFileSync('git', ['-C', path.join(project, 'private'), ...words], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
   const last = Number(git('log', '-1', '--format=%ct')) * 1000;
