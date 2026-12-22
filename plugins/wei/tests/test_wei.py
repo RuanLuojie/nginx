@@ -140,9 +140,9 @@ def say(session, prompt):
     return run({'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'prompt': prompt})
 
 
-def ask(key):
-    # 請 Claude 告訴使用者的那一段，指定那一句裡要有哪幾個字
-    return RUN['tell_ask'].replace('{{word}}', RUN['tell_words'][key])
+def ask(sentence, handling):
+    # 請 Claude 原樣告訴使用者一句話的那一段
+    return RUN['tell_ask'].replace('{{sentence}}', sentence).replace('{{do}}', handling)
 
 
 def load_hook():
@@ -323,18 +323,23 @@ class Collide(unittest.TestCase):
         os.utime(folder / 'C43.2-1', (0, 0))
         mark(3, TEXT['undone_names']['Stop'], os.getpid())
         said = told('UserPromptSubmit')
-        self.assertEqual(context(said), TEXT['undone'].replace('{{names}}', guard) + ask('undone'))
+        sentence = TEXT['undone'].replace('{{names}}', guard)
+        self.assertEqual(context(said), ask(sentence, TEXT['undone_do']))
         self.assertEqual(list(said), ['hookSpecificOutput'])
         self.assertEqual(told('UserPromptSubmit'), {})
         self.assertEqual([path.name for path in folder.glob('C43.*')], ['C43.3-1'])
         # 回覆要結束時沒講到：擋下，交回要講的事；講了就放行，之後的回覆不再管
         def reply(text, **extra):
             return run({'hook_event_name': 'Stop', 'session_id': 'C43', 'cwd': str(self.project), 'last_assistant_message': text, **extra})
-        left = {'decision': 'block', 'reason': RUN['tell_left'] + context(said) + '\n'}
+        left = {'decision': 'block', 'reason': RUN['tell_left'] + context(said)}
         self.assertEqual(reply('加好了。'), left)
+        self.assertEqual(reply('加好了。這次沒有檢查沒做完。', stop_hook_active=True), left)
+        # 換了排版也算；同一輪又被擋下、重打時拿掉了，照樣擋
+        self.assertEqual(reply('加好了。\n\n**' + sentence.replace('PLAN', '`PLAN`') + '** 已經補查，你不用做什麼。', stop_hook_active=True), {})
         self.assertEqual(reply('加好了。', stop_hook_active=True), left)
-        self.assertEqual(reply('加好了。有一項檢查沒做完，已經補查，你不用做什麼。'), {})
+        self.assertEqual(reply('加好了。' + sentence, stop_hook_active=True), {})
         self.assertEqual(reply('再加一行。'), {})
+        self.assertEqual(list((DATA / RUN['tell_dir']).glob('C43.*')), [])
         # 每一種會擋、會交東西的事件都有名字；正常跑完的不留紀錄
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
         self.assertEqual(set(TEXT['undone_names']), set(hooks) - {'SessionEnd'})
@@ -774,7 +779,7 @@ class PrivateHistory(unittest.TestCase):
         # 留不成（這裡是沒裝 git）：下一則訊息交給 Claude 是哪個資料夾，由它在回覆裡告訴使用者；一直留不成也只在這段對話講一次
         self.assertEqual(self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN)), {})
         told = self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN))
-        self.assertEqual(context(told), TEXT['unkept'].replace('{{folders}}', str(self.private)) + ask('unkept'))
+        self.assertEqual(context(told), ask(TEXT['unkept'].replace('{{folders}}', str(self.private)), TEXT['unkept_do']))
         self.assertEqual(list(told), ['hookSpecificOutput'])
         self.assertFalse((self.private / '.git').exists())
         self.assertEqual(self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN)), {})
@@ -1078,8 +1083,8 @@ class Siblings(unittest.TestCase):
         self.assertNotIn('{{', context(first))
         # 不用再撞稿的時候（這裡是沒記到這一句話）才看講了沒
         (self.data / 'turns' / 'A.json').unlink()
-        self.assertEqual(self.send('Stop', last_assistant_message='好了'), {'decision': 'block', 'reason': RUN['tell_left'] + context(first) + '\n'})
-        self.assertEqual(self.send('Stop', last_assistant_message='ssot 沒有啟動，重開一段對話就好'), {})
+        self.assertEqual(self.send('Stop', last_assistant_message='好了'), {'decision': 'block', 'reason': RUN['tell_left'] + context(first)})
+        self.assertEqual(self.send('Stop', last_assistant_message=RUN['silent'].replace('{{names}}', 'ssot') + '重開一段對話就好'), {})
         self.assertEqual(list(first), ['hookSpecificOutput'])
         self.assertEqual(self.send('UserPromptSubmit'), {})
 
@@ -1130,7 +1135,7 @@ class Siblings(unittest.TestCase):
         first = [self.send('UserPromptSubmit', str(part)) for part in range(PARTS)]
         self.assertEqual([context(output) for output in first], [text.replace(str(self.data / 'drafts' / 'S.md'), str(self.data / 'drafts' / 'A.md')) for text in expected])
         self.assertEqual([output.get('hookSpecificOutput', {'hookEventName': 'UserPromptSubmit'})['hookEventName'] for output in first], ['UserPromptSubmit'] * PARTS)
-        self.assertFalse(any('設定裡是開著的' in context(output) for output in first))
+        self.assertFalse(any('沒有啟動' in context(output) for output in first))
         self.assertEqual(json.loads((self.data / 'turns' / 'A.json').read_text(encoding='utf-8'))['prompt'], '你好')
         version = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))['version']
         self.assertEqual([(self.data / 'running' / name).read_text(encoding='utf-8') for name in ('A', 'A.1', 'A.2', 'A.3')], [version] * PARTS)

@@ -465,13 +465,18 @@ class Siblings(unittest.TestCase):
         working.kill()
         working.wait()
         told = self.send('UserPromptSubmit')
-        self.assertEqual(context(told), words['undone'].replace('{{names}}', guard) + words['tell_ask'].replace('{{word}}', words['tell_words']['undone']))
+        sentence = words['undone'].replace('{{names}}', guard)
+        self.assertEqual(context(told), words['tell_ask'].replace('{{sentence}}', sentence).replace('{{do}}', words['undone_do']))
         self.assertEqual(list(told), ['hookSpecificOutput'])
         self.assertEqual(self.send('UserPromptSubmit'), {})
         self.assertEqual(list(marks.glob('*')), [])
         # 回覆要結束時沒講到：擋下，交回要講的事；講了就放行，之後的回覆不再管
-        self.assertEqual(self.send('Stop', last_assistant_message='改好了'), {'decision': 'block', 'reason': words['tell_left'] + context(told)})
-        self.assertEqual(self.send('Stop', last_assistant_message='改好了。有一項檢查沒做完，已經補看'), {})
+        left = {'decision': 'block', 'reason': words['tell_left'] + context(told)}
+        self.assertEqual(self.send('Stop', last_assistant_message='改好了'), left)
+        # 同一輪又被擋下（例：別的外掛）、重打時拿掉了，照樣擋；換了排版也算
+        self.assertEqual(self.send('Stop', last_assistant_message='改好了。' + sentence, stop_hook_active=True), {})
+        self.assertEqual(self.send('Stop', last_assistant_message='改好了。沒有檢查沒做完', stop_hook_active=True), left)
+        self.assertEqual(self.send('Stop', last_assistant_message='改好了。\n\n**' + sentence + '** 不用做什麼', stop_hook_active=True), {})
         self.assertEqual(self.send('Stop', last_assistant_message='再改好了'), {})
 
     def test_leaves_nothing_after_removal(self):

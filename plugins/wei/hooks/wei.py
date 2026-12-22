@@ -365,23 +365,46 @@ def unmark_running(event):
     [drop(path) for path in [CHECKED / session_name(event), RUNNING / session_name(event)] + list(RUNNING.glob(session_name(event) + '.*')) + list(TELL.glob(session_name(event) + '.*'))]
 
 
-def owe(event, key, text):
-    # 使用者只有從回覆才知道的一件事：交給 Claude 的字，加上請它告訴使用者、那一句裡要有哪幾個字；記下這段對話還沒講，回覆結束時由 settle 看
+def owe(event, key, sentence, handling):
+    # 使用者只有從回覆才知道的一件事：給 Claude 整句要原樣放進回覆的話，和它自己要先做的；記下這段對話還欠這一句，回覆結束時由 settle 對
     # （掛鉤自己的訊息顯不顯示由 app 決定，回覆在哪個環境都看得到）
-    message = text + RUN['tell_ask'].replace('{{word}}', RUN['tell_words'][key])
-    note(TELL / '{}.{}'.format(session_name(event), key), [message])
+    message = RUN['tell_ask'].replace('{{sentence}}', sentence).replace('{{do}}', handling)
+    mark = TELL / '{}.{}'.format(session_name(event), key)
+    note(mark, [sentence, message])
+    drop(said_mark(mark))
     return message
 
 
+def said_mark(mark):
+    # 這一輪的回覆已經有那一句的紀錄
+    return mark.with_name(mark.name + '.said')
+
+
+def owed(event):
+    # 這段對話要告訴使用者的每一句
+    return sorted(filter(lambda mark: mark.suffix != '.said', TELL.glob(session_name(event) + '.*')))
+
+
+def bare(text):
+    # 只留字：空白、強調和程式碼的符號、路徑的斜線拿掉，Claude 換了排版也對得上
+    return re.sub(r'[\s`*\\/]', '', text)
+
+
+def forget_said(event):
+    # 新的一輪回覆要結束：之前那一輪已經講了的拿掉。同一輪被擋下、重打的回覆還要再對一次，因為重打時可能又拿掉那一句
+    past = {True: list, False: lambda: list(filter(lambda mark: said_mark(mark).exists(), owed(event)))}[bool(event.get('stop_hook_active'))]()
+    [drop(path) for mark in past for path in (mark, said_mark(mark))]
+
+
 def settle(event):
-    # 要結束回覆：該告訴使用者的事，回覆裡有那幾個字就算講了、拿掉紀錄；還沒講的擋下，叫 Claude 補上。Claude Code 沒交來回覆的字時看不出來，不擋
-    reply = str(event.get('last_assistant_message', ''))
+    # 要結束回覆：該告訴使用者的每一句，回覆裡有就記下講了；沒有的擋下，叫 Claude 補上。Claude Code 沒交來回覆的字時看不出來，不擋
+    reply = bare(str(event.get('last_assistant_message', '')))
     def said(mark):
-        return any(['last_assistant_message' not in event, RUN['tell_words'].get(mark.suffix[1:], '') in reply])
-    owed = sorted(TELL.glob(session_name(event) + '.*'))
-    left = ''.join(map(read_text, itertools.filterfalse(said, owed)))
-    [drop(mark) for mark in filter(said, owed)]
-    return {True: lambda: block(RUN['tell_left'] + left), False: dict}[bool(left)]()
+        return any(['last_assistant_message' not in event, bare((read_text(mark).splitlines() + [''])[0]) in reply])
+    left = list(itertools.filterfalse(said, owed(event)))
+    [drop(said_mark(mark)) for mark in left]
+    [touch(said_mark(mark)) for mark in filter(said, owed(event))]
+    return {True: lambda: block(RUN['tell_left'] + '\n'.join('\n'.join(read_text(mark).splitlines()[1:]) for mark in left)), False: dict}[bool(left)]()
 
 
 def silent(event):
@@ -406,7 +429,7 @@ def warn_silent(event):
     checked = CHECKED / session_name(event)
     names = {True: list, False: lambda: silent(event)}[checked.exists()]()
     touch(checked)
-    return {True: lambda: told('UserPromptSubmit', owe(event, 'silent', RUN['silent'].replace('{{names}}', '、'.join(names)))), False: dict}[bool(names)]()
+    return {True: lambda: told('UserPromptSubmit', owe(event, 'silent', RUN['silent'].replace('{{names}}', '、'.join(names)), RUN['silent_do'])), False: dict}[bool(names)]()
 
 
 # ---- 每種事件要給的東西 ----
@@ -681,6 +704,7 @@ def stopped(event):
     # 父 AI 要結束回覆：這一句話還沒撞過草稿就擋下，叫它先存草稿；撞過了就放行，照撞的結果改好的定稿不再撞第二次；
     # 沒記到使用者這一句話就不擋。這一句話的草稿存了、卻還在（處理好的會刪掉）：存好時那個 hook 沒做完（例：超過時間上限被停掉），
     # 現在補做，擋下時交材料，不叫它重存；沒做完這件事由管 private 的那個 hook 講。不用再撞的，看該告訴使用者的事講了沒
+    forget_said(event)
     session = str(event.get('session_id', ''))
     turn = load_turn(session)
     draft = DRAFTS / (session + '.md')
@@ -841,7 +865,7 @@ def take_undone(event):
 def troubles(event, failed):
     # 沒做成的事，要 Claude 告訴使用者的字：哪個資料夾的版本紀錄沒留成、哪一種檢查沒做完；都沒有就是空的
     undone = take_undone(event)
-    rows = [(bool(failed), lambda: owe(event, 'unkept', unkept_text(failed))), (bool(undone), lambda: owe(event, 'undone', fill(TEXT['undone'], names='、'.join(undone))))]
+    rows = [(bool(failed), lambda: owe(event, 'unkept', unkept_text(failed), TEXT['unkept_do'])), (bool(undone), lambda: owe(event, 'undone', fill(TEXT['undone'], names='、'.join(undone)), TEXT['undone_do']))]
     return '\n'.join(text() for happened, text in filter(lambda row: row[0], rows))
 
 
