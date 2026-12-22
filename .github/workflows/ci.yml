@@ -50,16 +50,26 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # 編譯工具（.NET SDK）的版本只寫在 tools/ci/dotnet.json，從 tools/ci/image.sh 拿；
+      # 寫成 global.json：這台機器上有別版的 .NET 也只用這一版，沒有這一版就直接失敗
+      - id: tool
+        shell: bash
+        run: |
+          echo "dotnet=$(sh tools/ci/image.sh version)" >> "$GITHUB_OUTPUT"
+          echo "alpine=$(sh tools/ci/image.sh sdk alpine)" >> "$GITHUB_OUTPUT"
+          sh tools/ci/image.sh pin
+
+      # 編好的留著下次用：原始碼和編譯工具的版本都沒改才用上次的，有一樣改了就重編
       - id: cache
         uses: actions/cache@v4
         with:
           path: ${{ matrix.program.name }}.tar.gz
-          key: ${{ matrix.program.name }}-${{ matrix.platform.name }}-${{ hashFiles(format('{0}/**', matrix.program.project)) }}
+          key: ${{ matrix.program.name }}-${{ matrix.platform.name }}-${{ hashFiles('tools/ci/dotnet.json', format('{0}/**', matrix.program.project)) }}
 
       - uses: actions/setup-dotnet@v4
         if: ${{ steps.cache.outputs.cache-hit != 'true' && !matrix.platform.container }}
         with:
-          dotnet-version: '10.0.405'
+          dotnet-version: ${{ steps.tool.outputs.dotnet }}
 
       # Windows 的 NativeAOT 用 vswhere 找 Visual Studio 的連結器
       - name: 編（Windows）
@@ -85,7 +95,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/program"
-          docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/program:/out" mcr.microsoft.com/dotnet/sdk:10.0-alpine sh -c \
+          docker run --rm -v "$PWD:/repo" -w /repo -v "$RUNNER_TEMP/program:/out" "${{ steps.tool.outputs.alpine }}" sh -c \
             'apk add -q clang build-base zlib-dev && dotnet publish /repo/${{ matrix.program.project }} -c Release -r ${{ matrix.platform.rid }} -o /tmp/build && cp /tmp/build/${{ matrix.program.name }} /out/'
 
       - name: 打成 tar
@@ -119,11 +129,11 @@ jobs:
 
       - name: 建測試用的映像
         shell: bash
-        run: docker build -q -t nginx-test -f tools/ci/Dockerfile .
+        run: sh tools/ci/image.sh build
 
       - name: 測試
         shell: bash
-        run: docker run --rm --network none -v "$PWD:/repo" -w /repo nginx-test sh tools/test.sh
+        run: docker run --rm --network none -v "$PWD:/repo" -w /repo "$(sh tools/ci/image.sh name)" sh tools/test.sh
 
   # 挑出要發布的檔，再把 wei 自帶的 Python 放進去（tools/runtime/build.sh）；打成一包給下面的檢查和發布用
   # 打成 git（bundle），下面每台機器用 git clone 拿檔，跟使用者從市集裝外掛一樣（Claude Code 是 git clone 再複製）；

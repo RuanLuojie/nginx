@@ -3,7 +3,7 @@
 # Linux：跟自動建置的「測試」工作同一份映像（tools/ci/Dockerfile）、同一支指令（tools/test.sh）、不接網路；
 #        送進去的是這次會 commit 的內容（換行跟自動建置拿到的一樣），不是工作資料夾。
 # Windows：每個外掛的測試再跑一次；ssot、disegno 照發布的編法編成直接能跑的一支，跑這個平台的檢查。
-# 不下載東西（--pull=never）。映像要先建好；tools/ci/Dockerfile 或專案檔（.csproj）改了，映像的名字跟著變，沒重建就不過。
+# 不下載東西（--pull=never）。映像要先建好；tools/ci/Dockerfile、編譯工具的版本（tools/ci/dotnet.json）或專案檔（.csproj）改了，映像的名字跟著變，沒重建就不過。
 # 這台電腦的事寫在這個 repo 的 git 設定裡（不進 repo），clone 之後設一次：
 #   git config core.hooksPath tools/hooks
 #   git config prepush.runtime <一份 wei 的 runtime 資料夾，裡面有 python.exe>（Windows 跑 Python 寫的測試用）
@@ -11,15 +11,16 @@
 # 這裡跑不到、要等自動建置的：
 #   - Alpine（musl）兩個平台、ARM64 兩個平台的編譯和檢查（這台是 x64，映像是 Ubuntu）
 #   - wei 自帶的 Python 在每個平台跑每一個 hook（tools/runtime/check.py）、打包：要先下載各平台的 Python
+#   - Windows 那一支是用這台裝的 .NET 編的，不一定是 tools/ci/dotnet.json 寫的那一版；發布的那一支由自動建置用那一版編
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 setting() { git config "prepush.$1" || { echo "[推之前] 還沒設定：git config prepush.$1 <值>（說明在 tools/prepush.sh 開頭）" >&2; return 1; }; }
 runtime=$(setting runtime) || exit 1
 stdlib=$(setting stdlib) || exit 1
-# 映像的名字帶著 Dockerfile 和專案檔的內容算出來的編號：內容一改就是另一個名字，不會拿舊的映像跑
-image=nginx-test:$(cat tools/ci/Dockerfile plugins/ssot/src/Ssot/Ssot.csproj plugins/ssot/tests/Tests.csproj plugins/disegno/src/Disegno/Disegno.csproj | tr -d '\r' | sha256sum | cut -c1-12)
+# 映像的名字帶著內容算出來的編號（tools/ci/image.sh）：內容一改就是另一個名字，不會拿舊的映像跑
+image=$(sh tools/ci/image.sh name) || exit 1
 docker image inspect "$image" > /dev/null 2>&1 || {
-  echo "[推之前] 沒有這一版的測試映像。先建（會下載，要接網路）：docker build -t $image -f tools/ci/Dockerfile ."
+  echo "[推之前] 沒有這一版的測試映像。先建（會下載，要接網路）：sh tools/ci/image.sh build"
   exit 1
 }
 out=$(mktemp -d)

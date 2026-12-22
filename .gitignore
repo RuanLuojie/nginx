@@ -14,3 +14,5 @@ data/
 /plugins/*/src/*/obj/
 /plugins/*/tests/bin/
 /plugins/*/tests/obj/
+# 自動建置時由 tools/ci/image.sh pin 寫出來的，版本的來源是 tools/ci/dotnet.json
+/global.json
