@@ -28,6 +28,9 @@ internal sealed class Siblings(Place place)
     /// <summary>記「有啟動」的資料夾；清舊版的資料時留著</summary>
     public string Marks => Running;
 
+    /// <summary>沒做完的檢查</summary>
+    public Undone Undone => new(Path.Combine(place.Kb, Json.Text(Settings, "undone_dir")), Settings);
+
     /// <summary>這一版：外掛宣告檔寫的版本</summary>
     string Version => Json.Text(Read(Path.Combine(place.Plugin, ".claude-plugin", "plugin.json")), "version");
 
@@ -43,6 +46,7 @@ internal sealed class Siblings(Place place)
         var limit = DateTime.UtcNow.AddDays(-Json.Number(Settings, "keep_days", 30));
         foreach (var old in new[] { Running, Checked }.SelectMany(folder => Edge.Guard(() => Directory.GetFiles(folder), [])).Where(file => File.GetLastWriteTimeUtc(file) < limit))
             Edge.Guard(() => File.Delete(old));
+        Undone.Sweep(limit);
         var mark = Path.Combine(Running, Session.SafeName(id));
         Edge.Guard(() =>
         {
@@ -56,6 +60,7 @@ internal sealed class Siblings(Place place)
     {
         foreach (var folder in new[] { Running, Checked })
             Edge.Guard(() => File.Delete(Path.Combine(folder, Session.SafeName(id))));
+        Undone.Forget(Session.SafeName(id));
     }
 
     /// <summary>一段對話只看一次，在 ssot 自己記好之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，直接顯示給使用者，也交給 Claude；都有啟動是 null</summary>

@@ -38,6 +38,7 @@ internal static class Program
             ("hook：同時好幾支一起跑不出錯", false, ManyAtOnce),
             ("hook：壓縮前、結束時在背景整理", false, OrganizeOnCompact),
             ("同市集的外掛沒啟動：第一句話告訴使用者一次", false, SilentSibling),
+            ("檢查沒做完就停了：下一句話告訴使用者一次", false, StoppedCheck),
             ("開著的對話換上這一版：第一句話做碰到時要做的事，下一句話才看別的外掛", false, LoadedIntoAnOpenConversation),
             ("hook：外掛移除後，還開著的對話不留東西", false, QuietAfterRemoval),
             ("查某一條：編號、名稱、找不到", false, McpTool),
@@ -472,6 +473,32 @@ internal static class Program
         Hooks(place).Handle(Event("SessionEnd"));
         Hooks(place).Handle(Event("SessionStart"));
         Same(null, Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"你好\"")), "還不會記的舊版不說");
+    }
+
+    static void StoppedCheck()
+    {
+        var (place, plugins) = Installed();
+        Directory.CreateDirectory(Path.Combine(plugins, "data", "wei-nginx", "running"));
+        File.WriteAllText(Path.Combine(plugins, "data", "wei-nginx", "running", "s1"), "");
+        var words = JsonNode.Parse(File.ReadAllText(Path.Combine(Plugin, "text", "running.json")))!;
+        var name = words["undone_names"]!["PreToolUse"]!.GetValue<string>();
+        var marks = Path.Combine(place.Kb, words["undone_dir"]!.GetValue<string>());
+        string? Say() => Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"你好\""));
+        var during = 0;
+        Hooks(place).Answer(Event("SessionStart"), _ => during = Directory.GetFiles(marks).Length);
+        Check(during == 1, "做的時候留著紀錄");
+        Check(Directory.GetFiles(marks).Length == 0, "做完拿掉");
+        Hooks(place).Answer(Event("PreToolUse"), _ => Same(null, Say(), "還在做的不講"));
+
+        File.WriteAllText(Path.Combine(marks, "s1.1-1"), name);
+        var told = JsonNode.Parse(Say() + "")!;
+        var message = words["undone"]!.GetValue<string>().Replace("{{names}}", name);
+        Same(message, told["systemMessage"]!.GetValue<string>(), "顯示給使用者");
+        Same(message + words["undone_ask"]!.GetValue<string>(), told["hookSpecificOutput"]!["additionalContext"]!.GetValue<string>(), "也交給 Claude");
+        Same(null, Say(), "一次只講一次");
+        File.WriteAllText(Path.Combine(marks, "s1.2-1"), name);
+        Hooks(place).Handle(Event("SessionEnd"));
+        Check(Directory.GetFiles(marks).Length == 0, "對話關掉就拿掉");
     }
 
     /// <summary>開著的對話換上這一版：沒有開對話的事件，第一個事件就是送出一句話</summary>

@@ -1,6 +1,6 @@
 # disegno 的測試：開對話時交的指路、改畫面檔前沒讀完規則就擋下、宣告檔、規則檔的格式、範本不接網路、程式不用分支語法。不開 Claude，不花額度。
 # 測的是編好的程式：先編出這台電腦的那一支（Windows 放 bin/disegno.exe，其他放 bin/<平台>/disegno），再跑這份測試
-import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, unittest
+import contextlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # Windows 直接啟動 disegno.exe；Linux 經過 bin/disegno 這支腳本挑平台，跟 Claude Code 啟動的方式一樣
@@ -28,6 +28,12 @@ def run(payload):
     raw = payload.encode('utf-8') if isinstance(payload, str) else json.dumps(payload).encode('utf-8')
     done = subprocess.run(HOOK, input=raw, capture_output=True, env=dict(os.environ, CLAUDE_PLUGIN_DATA=str(DATA)))
     return json.loads(done.stdout.decode('utf-8'))
+
+
+def fill(writing):
+    # 把管子塞滿，之後寫進去的都會停住
+    with contextlib.suppress(OSError):
+        os.write(writing, b' ' * (1 << 20))
 
 
 def context(output):
@@ -431,6 +437,38 @@ class Siblings(unittest.TestCase):
         expected = context(self.send('SessionStart'))
         self.assertTrue(expected)
         self.assertEqual(context(self.send('SessionStart', source='compact')), expected)
+
+    def test_a_check_that_was_stopped_is_told(self):
+        # 檢查做到一半停掉：下一句話告訴使用者是哪一種，也交給 Claude，一次只講一次；還在做的不講、做完的不留紀錄
+        words = json.loads((ROOT / 'text' / 'running.json').read_text(encoding='utf-8'))
+        guard = words['undone_names']['PreToolUse']
+        marks = self.data / words['undone_dir']
+        self.install('disegno')
+        self.send('SessionStart')
+        self.assertEqual(list(marks.glob('*')), [])
+        # 輸出沒有人收、管子又滿了：程式停在印結果的地方，這時還在做
+        reading, writing = os.pipe()
+        self.addCleanup(os.close, reading)
+        threading.Thread(target=fill, args=(writing,), daemon=True).start()
+        time.sleep(0.5)
+        env = {**os.environ, 'CLAUDE_PLUGIN_DATA': str(self.data), 'HOME': str(self.work), 'USERPROFILE': str(self.work)}
+        working = subprocess.Popen([str(self.root / 'bin' / pathlib.Path(HOOK[0]).name)], stdin=subprocess.PIPE, stdout=writing, env=env)
+        self.addCleanup(working.wait)
+        self.addCleanup(working.kill)
+        working.stdin.write(json.dumps({'hook_event_name': 'PreToolUse', 'session_id': 'A', 'tool_name': 'Write', 'tool_input': {'file_path': 'a.html'}}).encode('utf-8'))
+        working.stdin.close()
+        until = time.time() + 10
+        while not list(marks.glob('A.*')) and time.time() < until:
+            time.sleep(0.05)
+        self.assertEqual(len(list(marks.glob('A.*'))), 1)
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+        working.kill()
+        working.wait()
+        told = self.send('UserPromptSubmit')
+        self.assertEqual(told['systemMessage'], words['undone'].replace('{{names}}', guard))
+        self.assertEqual(context(told), told['systemMessage'] + words['undone_ask'])
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+        self.assertEqual(list(marks.glob('*')), [])
 
     def test_leaves_nothing_after_removal(self):
         (self.root / '.orphaned_at').touch()

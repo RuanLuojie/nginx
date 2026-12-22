@@ -12,11 +12,15 @@ internal static class Program
     static int Run()
     {
         var payload = Json.Parse(new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)).ReadToEnd()) as JsonObject;
-        var output = new[] { payload }.Where(found => found != null).Select(found => new Hook().Handle(found!)).FirstOrDefault(new JsonObject());
+        Rule.Pick(payload != null, () => new Hook().Answer(payload!, Print), () => Print(new JsonObject()));
+        return 0;
+    }
+
+    static void Print(JsonObject output)
+    {
         var stdout = Console.OpenStandardOutput();
         stdout.Write(Encoding.UTF8.GetBytes(Json.Line(output)));
         stdout.Flush();
-        return 0;
     }
 }
 
@@ -69,9 +73,15 @@ internal sealed class Hook
         };
     }
 
-    /// <summary>處理一個事件；外掛已經移除了就什麼都不做</summary>
-    public JsonObject Handle(JsonObject payload) =>
-        Rule.Pick(Removed(), () => new JsonObject(), () => events.GetValueOrDefault(Json.Text(payload, "hook_event_name"), _ => new JsonObject())(payload));
+    /// <summary>處理一個事件，把要交的東西印出去；做的時候留著紀錄，沒做完下一句話會講。外掛已經移除了就什麼都不做</summary>
+    public void Answer(JsonObject payload, Action<JsonObject> print)
+    {
+        var name = Json.Text(payload, "hook_event_name");
+        Rule.Pick(Removed(), () => print(new JsonObject()),
+            () => Undone.Watch(SessionName(payload), name, () => print(events.GetValueOrDefault(name, _ => new JsonObject())(payload))));
+    }
+
+    Undone Undone => new(Path.Combine(data, Json.Text(run, "undone_dir")), run);
 
     // ---- 位置 ----
 
@@ -160,6 +170,7 @@ internal sealed class Hook
         var limit = DateTime.UtcNow.AddDays(-Json.Number(run, "keep_days", 30));
         foreach (var old in Entries(Running).Concat(Entries(Checked)).Where(path => Changed(path) < limit))
             Edge.Guard(() => File.Delete(old));
+        Undone.Sweep(limit);
         var mark = GivenMark(payload);
         Edge.Guard(() =>
         {
@@ -291,8 +302,8 @@ internal sealed class Hook
         return Give(payload);
     }
 
-    /// <summary>送進來一句話：這段對話還沒拿到這一版的指路就先交；拿到了的，看別的外掛有沒有啟動</summary>
-    JsonObject Sentence(JsonObject payload) => Rule.Pick(Given(payload), () => WarnSilent(payload), () => Give(payload));
+    /// <summary>送進來一句話：這段對話還沒拿到這一版的指路就先交；拿到了的，看別的外掛有沒有啟動；之前有檢查沒做完的，一起講</summary>
+    JsonObject Sentence(JsonObject payload) => Undone.Tell(SessionName(payload), Rule.Pick(Given(payload), () => WarnSilent(payload), () => Give(payload)));
 
     /// <summary>
     /// 工具要跑之前：讀規則、範本的直接放行，不跳權限詢問（規則放在專案外，不放行的話每一份都要使用者按同意）；
@@ -328,6 +339,7 @@ internal sealed class Hook
     {
         Forget(SessionFolder(payload));
         UnmarkRunning(payload);
+        Undone.Forget(SessionName(payload));
         return new JsonObject();
     }
 }

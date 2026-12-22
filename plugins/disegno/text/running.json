@@ -2,5 +2,14 @@
   "dir": "running",
   "checked": "checked",
   "keep_days": 30,
-  "silent": "外掛 {{names}} 在這段對話沒有啟動（設定裡是開著的）。最常見的原因：有另一個同名的外掛先被載入（例：claude.ai 帳號上傳的），同名的 Claude Code 只載入一份。把同名的那一份移除或改名，再開新的對話；沒有同名的，到外掛清單看它的錯誤。Claude：這次回覆時把這件事告訴使用者。"
+  "silent": "外掛 {{names}} 在這段對話沒有啟動（設定裡是開著的）。最常見的原因：有另一個同名的外掛先被載入（例：claude.ai 帳號上傳的），同名的 Claude Code 只載入一份。把同名的那一份移除或改名，再開新的對話；沒有同名的，到外掛清單看它的錯誤。Claude：這次回覆時把這件事告訴使用者。",
+  "undone_dir": "undone",
+  "undone_names": {
+    "SessionStart": "開對話時交規則的位置",
+    "UserPromptSubmit": "收到訊息時交規則的位置",
+    "PreToolUse": "改畫面檔之前看有沒有先讀規則",
+    "PostToolUse": "記下讀過哪一份規則"
+  },
+  "undone": "disegno：有檢查沒做完就停了（通常是電腦太忙，超過時間上限）：{{names}}。",
+  "undone_ask": "Claude：這次回覆時把這件事告訴使用者。改畫面檔之前那一項沒做完的，看剛才改的是不是畫面檔；是的話，規則還沒讀完就讀完，照規則把改過的地方看一次。"
 }

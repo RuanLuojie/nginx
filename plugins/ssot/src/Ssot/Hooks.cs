@@ -42,6 +42,19 @@ internal sealed class Hooks
         };
     }
 
+    /// <summary>處理一個 hook 事件，把要交的東西印出去；做的時候留著紀錄，沒做完下一句話會講</summary>
+    /// <param name="payload">Claude Code 交來的事件</param>
+    /// <param name="print">印出去的方法</param>
+    public void Answer(JsonObject payload, Action<string?> print)
+    {
+        var id = Session.SafeName(Json.Text(payload, "session_id"));
+        var name = Rule.Pick(Handled(id), () => Json.Text(payload, "hook_event_name"), () => "");
+        new Siblings(place).Undone.Watch(id, name, () => print(Handle(payload)));
+    }
+
+    /// <summary>這個事件要不要處理</summary>
+    bool Handled(string id) => (Environment.GetEnvironmentVariable("SSOT_INTERNAL") != "1") & (id.Length > 0) & !place.Removed;
+
     /// <summary>
     /// 處理一個 hook 事件；回要印給 Claude Code 的 JSON（沒有要交的是 null）；背景整理用的 claude 自己的對話（SSOT_INTERNAL=1）、沒有對話編號的、外掛已經移除的不處理；
     /// 拿著對話紀錄的鎖做，同時有好幾支 hook（例：一次讀好幾個檔）時一支做完下一支才讀、才寫，最多等 5 秒
@@ -50,8 +63,7 @@ internal sealed class Hooks
     public string? Handle(JsonObject payload)
     {
         var id = Json.Text(payload, "session_id");
-        var handled = (Environment.GetEnvironmentVariable("SSOT_INTERNAL") != "1") & (Session.SafeName(id).Length > 0) & !place.Removed;
-        var name = Rule.Pick(handled, () => Json.Text(payload, "hook_event_name"), () => "");
+        var name = Rule.Pick(Handled(Session.SafeName(id)), () => Json.Text(payload, "hook_event_name"), () => "");
         var handle = events.GetValueOrDefault(name, (_, _) => null);
         return Rule.Pick(events.ContainsKey(name), () => Store.Held(place, place.SessionsLock, 100, 50, () => handle(payload, id)), () => null);
     }
@@ -104,7 +116,8 @@ internal sealed class Hooks
 
     /// <summary>
     /// 使用者送出一句話：記下他自己打的字（貼上的、引用的不算），讀改檔時拿來查知識；
-    /// 這段對話還沒碰過這一版（開著的對話換上這一版）就先做碰到時要做的事；碰過了的，同一個市集有外掛沒啟動就告訴使用者
+    /// 這段對話還沒碰過這一版（開著的對話換上這一版）就先做碰到時要做的事；碰過了的，同一個市集有外掛沒啟動就告訴使用者；
+    /// 之前有檢查沒做完的，一起講
     /// </summary>
     string? Said(JsonObject payload, string id)
     {
@@ -115,7 +128,9 @@ internal sealed class Hooks
         session.Prompt = Words.OwnWords(Json.Text(payload, "prompt"));
         session.Project = Rule.First(session.Project, Json.Text(payload, "cwd"));
         session.Write(place, id);
-        return Rule.Pick(met, () => siblings.Warn(id, Json.Text(payload, "cwd")), () => null);
+        var warned = Rule.Pick(met, () => siblings.Warn(id, Json.Text(payload, "cwd")), () => null);
+        var told = siblings.Undone.Tell(Session.SafeName(id), Rule.Or(Json.Parse(warned + "") as JsonObject, new JsonObject()));
+        return Rule.Pick<string?>(told.Count > 0, () => Json.Line(told), () => null);
     }
 
     /// <summary>

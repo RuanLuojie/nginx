@@ -48,17 +48,21 @@ internal static class Program
         {
             var tuning = new Lazy<Tuning>(() => Tuning.Load(Path.Combine(where!.Model, "tuning.json")));
             using var bert = new Loaded(where!.Model);
-            var output = new Hooks(where, () => tuning.Value, () => bert.Value, arguments =>
+            new Hooks(where, () => tuning.Value, () => bert.Value, arguments =>
             {
                 Directory.CreateDirectory(where.Kb);
                 // 在程式資料夾裡跑：Windows 刪不掉正在當工作資料夾的資料夾，放在資料資料夾的話，整理途中移除外掛會留下空資料夾
                 Spawn.Detached(arguments, where.Plugin);
-            }).Handle(events!) + "";
-            var stdout = Console.OpenStandardOutput();
-            stdout.Write(Encoding.UTF8.GetBytes(output));
-            stdout.Flush();
+            }).Answer(events!, Print);
         }
         return 0;
+    }
+
+    static void Print(string? output)
+    {
+        var stdout = Console.OpenStandardOutput();
+        stdout.Write(Encoding.UTF8.GetBytes(output + ""));
+        stdout.Flush();
     }
 
     /// <summary>給 Claude 查知識的工具；找不到位置就當知識庫是空的</summary>
