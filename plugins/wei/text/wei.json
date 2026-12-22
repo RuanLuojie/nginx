@@ -7,6 +7,7 @@
   "unkept_dir": "unkept",
   "unkept_pending": "pending",
   "unkept_failed": "failed",
+  "unkept_kept": "kept",
   "unkept_grace": 60,
   "unkept": "wei：{{folders}} 的版本紀錄之前有一次沒留成，那一次之後改掉、刪掉的東西可能救不回來。常見的原因：磁碟滿了、資料夾不能寫、沒裝 git、留到一半被停掉。",
   "unkept_ask": "Claude：這次回覆時把這件事告訴使用者，並在那個資料夾跑 git status 找出原因。",

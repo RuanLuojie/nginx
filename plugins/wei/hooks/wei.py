@@ -201,11 +201,11 @@ def files_in(folder):
 
 
 def git(folder, *words):
-    # 在 folder 跑一個 git 指令，交回結束碼；words 裡不能有空白（Windows 的 spawnv 不替參數加引號）
+    # 在 folder 跑一個 git 指令，交回結束碼；git 留完一版會自己整理版本庫，讓它在這個指令裡整理完，不另外開一支留在資料夾裡；words 裡不能有空白（Windows 的 spawnv 不替參數加引號）
     # <remarks>外部依賴缺陷：沒裝 git 時 which 是 None，spawnv 丟 TypeError；資料夾不在、開不起來時丟 OSError；都當成沒做成，這一次就沒留到版本</remarks>
     with contextlib.suppress(OSError, TypeError, ValueError):
         os.chdir(folder)
-        return os.spawnv(os.P_WAIT, shutil.which('git'), ['git', *words])
+        return os.spawnv(os.P_WAIT, shutil.which('git'), ['git', '-c', 'maintenance.autoDetach=false', '-c', 'gc.autoDetach=false', *words])
     return -1
 
 
@@ -687,12 +687,19 @@ def keep(private):
 
 
 def keeper():
-    # 背景留版的那一支：先在這一次的紀錄寫上自己的行程編號（看得出還在留），留成了把紀錄拿掉，沒留成就寫上沒留成。
+    # 背景留版的那一支：先在這一次的紀錄寫上自己的行程編號（看得出還在留），留完寫上留成了或沒留成；留成了的紀錄順手拿掉，
+    # 拿不掉（Windows 上有人正在讀就刪不掉）也看得出是留成了，下一次看的時候再拿掉。
     # 沒留成再留一次：兩則訊息同時留同一個 private 時，後寫版本紀錄的那一支會被 git 擋下，再留一次就成
+    # 輸出入先接到空的：Windows 上檔被別的程式佔著時 git 會問要不要再試一次，這裡沒有人能回答，接到空的它就不問、直接算沒做成
+    null = os.open(os.devnull, os.O_RDWR)
+    [os.dup2(null, standard) for standard in (0, 1, 2)]
     private, mark = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
     note(mark, [TEXT['unkept_pending'], str(private), str(os.getpid())])
     kept = any(keep(private) for attempt in range(2))
-    {True: drop, False: lambda mark: note(mark, [TEXT['unkept_failed'], str(private)])}[kept](mark)
+    # 先離開那個資料夾再寫留完了：寫上之後使用者就能搬走、刪掉它
+    os.chdir(HERE)
+    note(mark, [TEXT[{True: 'unkept_kept', False: 'unkept_failed'}[kept]], str(private)])
+    {True: drop, False: str}[kept](mark)
 
 
 def privates(cwd):
@@ -707,27 +714,39 @@ def unkept_marks(private):
     return list(UNKEPT.glob(short_hash(key_of(private)) + '-*'))
 
 
+def mark_lines(mark):
+    # 一份紀錄的三行：走到哪（還沒留成、沒留成、留成了）、哪個 private、背景那一支的行程編號；沒寫到的是空的
+    return (read_text(mark).splitlines() + ['', '', ''])[:3]
+
+
 def still_keeping(mark):
-    # 這一次還在留：紀錄寫著還沒留成，而且那一支還在跑；那一支還沒寫上行程編號時，剛請它留的 unkept_grace 秒內算還在開。
-    # 其他都是沒留成：寫著沒留成、那一支中途不見了（例：被停掉）、紀錄寫不完整（例：磁碟滿了）
-    lines = (read_text(mark).splitlines() + ['', '', ''])[:3]
-    working = {True: lambda: alive(int(lines[2])), False: lambda: mtime(mark) > time.time() - TEXT['unkept_grace']}[lines[2].isdigit()]
-    return all([lines[0] == TEXT['unkept_pending'], working()])
+    # 這一次還在留：背景那一支還在跑；它還沒寫上行程編號、或正在寫（讀到空的）時，剛請它留的 unkept_grace 秒內算還在開
+    state, private, pid = mark_lines(mark)
+    working = {True: lambda: alive(int(pid)), False: lambda: mtime(mark) > time.time() - TEXT['unkept_grace']}[pid.isdigit()]
+    return all([state in (TEXT['unkept_pending'], ''), working()])
+
+
+def lost(mark):
+    # 不在留了、紀錄還在、又沒寫留成了：這一次沒留成（寫著沒留成、那一支中途不見了、紀錄寫不完整）。
+    # 確定不在留之後再讀一次紀錄，因為背景那一支可能剛好在這中間留完；正在被刪的檔（Windows 上問它在不在會被拒絕）算不在了
+    return all([os.path.exists(mark), mark_lines(mark)[0] != TEXT['unkept_kept']])
 
 
 def start_keep(private):
     # 請背景的一支把 private 現在的樣子留一版，不等它留完；記不下這一次、背景那一支開不起來，這一次就是沒留成，交回 False
     mark = UNKEPT / '{}-{}-{}'.format(short_hash(key_of(private)), time.time_ns(), os.getpid())
     note(mark, [TEXT['unkept_pending'], str(private)])
+    noted = os.path.exists(mark)
     started = detach([sys.executable, '-I', '-B', str(HERE / 'wei.py'), 'keep', str(private), str(mark)])
     {True: dict, False: lambda: note(mark, [TEXT['unkept_failed'], str(private)])}[started]()
-    return all([started, mark.exists()])
+    return all([noted, started])
 
 
 def take_unkept(private):
-    # 這個 private 有沒有沒留成的：看過的紀錄拿掉，一次沒留成只講一次；還在留的不動
-    gone = list(itertools.filterfalse(still_keeping, unkept_marks(private)))
-    [drop(mark) for mark in gone]
+    # 這個 private 有沒有沒留成的：不在留了的紀錄都拿掉，一次沒留成只講一次；還在留的不動
+    done = list(itertools.filterfalse(still_keeping, unkept_marks(private)))
+    gone = list(filter(lost, done))
+    [drop(mark) for mark in done]
     return bool(gone)
 
 

@@ -584,10 +584,15 @@ class PrivateHistory(unittest.TestCase):
 
     def settle(self, planted=()):
         # 等背景那一支留完：這一次的紀錄不見了（留成），或寫上沒留成；測試自己放的紀錄（planted）不等
+        def finished(mark):
+            # 檔不在了，或寫著留成了、沒留成；讀到空的是正在寫，還沒留完
+            try:
+                return mark.read_text(encoding='utf-8').splitlines()[:1] in ([TEXT['unkept_kept']], [TEXT['unkept_failed']])
+            except OSError:
+                return not os.path.exists(mark)
         def pending():
-            marks = [mark for mark in self.UNKEPT.glob('*') if mark not in planted]
-            return [mark for mark in marks if mark.read_text(encoding='utf-8').splitlines()[:1] == [TEXT['unkept_pending']]]
-        limit = time.time() + 120
+            return [mark for mark in self.UNKEPT.glob('*') if mark not in planted and not finished(mark)]
+        limit = time.time() + 30
         while pending() and time.time() < limit:
             time.sleep(0.05)
         self.assertEqual(pending(), [])
@@ -684,7 +689,7 @@ class PrivateHistory(unittest.TestCase):
         ended.wait()
         gone = {'中途不見了': ([TEXT['unkept_pending'], str(self.private), str(ended.pid)], 0),
                 '一直沒開起來': ([TEXT['unkept_pending'], str(self.private)], 3600),
-                '紀錄寫不完整': ([], 0)}
+                '紀錄寫不完整': ([], 3600)}
         for label, (lines, age) in gone.items():
             mark = self.plant(label, lines, age)
             self.assertIn(str(self.private), self.send('UserPromptSubmit', self.project).get('systemMessage', ''), label)
@@ -692,9 +697,34 @@ class PrivateHistory(unittest.TestCase):
             self.assertEqual(self.send('UserPromptSubmit', self.project), {}, label)
         # 還在留的（那一支還在跑、或剛請它留還在開）不算沒留成，紀錄留著
         working = [self.plant('還在跑', [TEXT['unkept_pending'], str(self.private), str(os.getpid())], 3600),
-                   self.plant('還在開', [TEXT['unkept_pending'], str(self.private)])]
+                   self.plant('還在開', [TEXT['unkept_pending'], str(self.private)]),
+                   self.plant('正在寫', [])]
         self.assertEqual(self.send('UserPromptSubmit', self.project, planted=working), {})
         self.assertTrue(all(mark.exists() for mark in working))
+
+    @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
+    def test_a_record_being_read_is_not_taken_for_a_failure(self):
+        # 背景留成的那一刻紀錄剛好有人在讀（Windows 上這時刪不掉）：不會被當成沒留成
+        mark = self.plant('有人在讀', [TEXT['unkept_pending'], str(self.private)])
+        with open(mark, encoding='utf-8'):
+            subprocess.run([sys.executable, '-B', str(HOOK), 'keep', str(self.private), str(mark)], check=True,
+                           env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(DATA), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'})
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        self.assertEqual(self.send('Stop', self.project), {})
+        self.assertFalse(mark.exists())
+
+    @unittest.skipUnless(os.name == 'nt' and shutil.which('git'), '只有 Windows 的 git 會停下來問')
+    def test_git_never_waits_for_an_answer_nobody_can_give(self):
+        # 版本紀錄的檔被別的程式佔著時，Windows 的 git 會問要不要再試一次；背景那一支沒有人能回答，不能停在那裡等，要算沒留成、講出來
+        self.send('UserPromptSubmit', self.project)
+        branch = self.private / '.git' / self.git('symbolic-ref', 'HEAD')
+        self.drawing.write_text('改成五個視窗', encoding='utf-8')
+        with open(branch, encoding='utf-8'):
+            self.send('UserPromptSubmit', self.project)
+        self.assertIn(str(self.private), self.send('Stop', self.project).get('systemMessage', ''))
+        # 檔放開之後，下一則訊息就留成
+        self.assertEqual(self.send('UserPromptSubmit', self.project), {})
+        self.assertEqual(self.git('show', 'HEAD:products/Shop/blueprint/install.md'), '改成五個視窗')
 
     @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
     def test_two_messages_at_once_both_end_kept(self):
@@ -707,7 +737,7 @@ class PrivateHistory(unittest.TestCase):
             both = [subprocess.Popen([sys.executable, '-B', str(HOOK), 'private'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) for _ in range(2)]
             self.assertEqual([json.loads(one.communicate(payload)[0].decode('utf-8')) for one in both], [{}, {}])
             self.settle()
-            self.assertEqual(list(self.UNKEPT.glob('*')), [])
+            self.assertEqual(self.send('Stop', self.project), {})
             self.assertEqual(self.git('show', 'HEAD:products/Shop/blueprint/install.md'), '第 {} 次改'.format(turn))
 
     def test_the_message_does_not_wait_for_the_history(self):

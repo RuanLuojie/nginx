@@ -85,7 +85,7 @@ def wipe(folder):
     shutil.rmtree(folder, onerror=force)
 
 
-# 背景留版：留成了，這一次的紀錄會被拿掉；沒留成（例：這台沒有 git）會寫上沒留成；一直停在「還沒留成」，就是背景那一支沒開起來或沒跑完
+# 背景留版：留成了，這一次的紀錄寫上留成了、再拿掉；沒留成（例：這台沒有 git）會寫上沒留成；一直停在「還沒留成」，就是背景那一支沒開起來或沒跑完
 text = json.loads((plugin / 'text' / 'wei.json').read_text(encoding='utf-8'))
 keepers = [(index, hook) for index, hook in enumerate(hook for group in hooks['UserPromptSubmit'] for hook in group['hooks']) if hook.get('args', [''])[-1] == 'private']
 failures += [] if keepers else [f'{platform}｜UserPromptSubmit｜沒有管 private 版本紀錄的 hook']
@@ -96,14 +96,20 @@ for index, hook in keepers:
     pathlib.Path(project, text['private_dir'], 'products', 'a.md').write_text('x', encoding='utf-8')
     failures += run('UserPromptSubmit', index, hook, {'prompt': '幫我看這份計畫'}, data, project)[0]
     marks = pathlib.Path(data, text['unkept_dir'])
+    def first(mark):
+        try:
+            return mark.read_text(encoding='utf-8').splitlines()[:1]
+        except OSError:
+            return []
     def pending():
-        return [mark for mark in marks.glob('*') if mark.read_text(encoding='utf-8').splitlines()[:1] == [text['unkept_pending']]]
+        # 還沒寫上留成了、沒留成，檔也還在（讀到空的是正在寫）
+        return [mark for mark in marks.glob('*') if first(mark) not in ([text['unkept_kept']], [text['unkept_failed']]) and os.path.exists(mark)]
     limit = time.time() + 120
     while (pending() or not marks.exists()) and time.time() < limit:
         time.sleep(0.1)
     failures += [f'{platform}｜背景留版｜兩分鐘內沒有跑完'] if pending() or not marks.exists() else []
     kept = pathlib.Path(project, text['private_dir'], '.git').exists()
-    failures += [f'{platform}｜背景留版｜這台有 git，卻沒有留成'] if shutil.which('git') and (list(marks.glob('*')) or not kept) else []
+    failures += [f'{platform}｜背景留版｜這台有 git，卻沒有留成'] if shutil.which('git') and (not kept or any(first(mark) == [text['unkept_failed']] for mark in marks.glob('*'))) else []
     wipe(data)
     wipe(project)
 print('\n'.join(failures) or f'{platform}：hooks.json 的每一個 hook 都跑過了，背景留版也跑完了')
