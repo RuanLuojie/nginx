@@ -1,14 +1,16 @@
-# 推上 dev：先測試（外掛的單元測試、宣告檔格式），沒過就停在這裡，release 不動。
+# 推上 dev：先測試（外掛的單元測試、宣告檔格式），沒過就停在這裡，candidate、release 都不動。
 # 同時每個平台在自己的機器上編 ssot、disegno 的程式（C#，NativeAOT）。
 # 測過了，挑出要發布的檔、放進 wei 自帶的 Python（tools/runtime/build.sh）、ssot 每個平台的程式和向量模型（tools/ssot/model.sh），
 # 照 tools/runtime/runtime.json 每個平台開一台機器跑 wei 的每一個 hook、ssot 的檢查（tools/ssot/check.js）、disegno 的檢查（tools/disegno/check.sh）；
-# 有一個平台不過，release 不動。都過了，看每個外掛跟現在的 release 比：
-#   - 有外掛的檔改了、version 也升了（或 release 上還沒有這個外掛）→ 把使用者用得到的檔（tools/release.sh 挑出）寫成 release 分支，就是發布；
-#     release 只放這一版，不留歷史。
-#   - 有外掛的檔改了但 version 沒升（或降了）→ 整次不發布，列出是哪個外掛；使用者的 Claude Code 只看 version 判斷有沒有新版，沒升版的改動不能混出去。
-#   - 外掛都沒改 → 不發布（只改了根目錄的 README、市集清單的，跟下一次發布一起出去）。
-# 要發布：驗收好以後把那個外掛 plugin.json 的 version 升上去再推。
-# 開 PR 到 dev 跑測試、打包和各平台的檢查，不發布。單元測試裡背景 AI 和 claude 都是假的，不花額度。
+# 有一個平台不過，candidate、release 都不動。都過了，分兩步：
+# 一、出候選（還沒發布、作者的電腦先實際用的那一份）。看每個外掛跟現在的 release、現在的候選比：
+#   - 有外掛的檔改了、version 也升了（或 release 上還沒有這個外掛）→ 把使用者用得到的檔（tools/release.sh 挑出）寫成 candidate 分支；
+#     candidate 只放最新的一份，不留歷史；候選用過的 version 也不能再用。
+#   - 有外掛的檔改了但 version 沒升（或降了、用過）→ 整次不出候選，列出是哪個外掛；Claude Code 只看 version 判斷有沒有新版，沒升版的改動不能混出去。
+#   - 外掛都沒改 → 不出候選（只改了根目錄的 README、市集清單的，跟下一份候選一起出去）。
+# 二、發布。tools/published.json 寫的那一份候選原樣變成 release（同一個提交）；release 只放這一版，不留歷史。
+#   作者的電腦換成候選（node tools/machine.js candidate）、實際開著的對話逐段確認過（node tools/conversations.js），才把那一份的提交寫進 tools/published.json 推上來。
+# 開 PR 到 dev 跑測試、打包和各平台的檢查，不出候選、不發布。單元測試裡背景 AI 和 claude 都是假的，不花額度。
 # 這裡是確認，不是第一次驗：推之前「測試」這個工作跑的每一組測試已經在本機的 Linux 容器和 Windows 跑過（tools/prepush.sh，git 推之前自己叫），沒過推不上來。
 name: 測試與發布
 
@@ -284,7 +286,7 @@ jobs:
             sh tools/disegno/check.sh /release/plugins/disegno "${{ matrix.platform.name }}"
 
   release:
-    name: 發布
+    name: 候選與發布
     needs: [build, check]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -296,43 +298,55 @@ jobs:
           name: release
           path: ${{ runner.temp }}
 
-      # 拿打包好、各平台檢查過的那一份；拿掉 .git，下面寫入 release 時重新做成單一提交
+      # 拿打包好、各平台檢查過的那一份；拿掉 .git，下面寫入 candidate 時重新做成單一提交
       - name: 拿打包好的檔
         shell: bash
         run: |
           git clone -q -b release "$RUNNER_TEMP/release.bundle" "$RUNNER_TEMP/release"
-          test -f "$RUNNER_TEMP/release/.claude-plugin/marketplace.json" || { echo "::error::clone 下來的 release 是空的，不發布"; exit 1; }
+          test -f "$RUNNER_TEMP/release/.claude-plugin/marketplace.json" || { echo "::error::clone 下來的 release 是空的，不出候選"; exit 1; }
           rm -rf "$RUNNER_TEMP/release/.git"
 
-      # 每個外掛決定這次發不發布（寫進 PUBLISH）：檔跟現在的 release 一樣就是沒有改；
-      # 有改的，version 要比 release 上現在的高，而且不能是這個外掛用過的號碼。
-      # 用過的號碼：每一版發布時留的標籤（<外掛>-v<版本>），加上開始留標籤之前發布過的（tools/used-versions.json）。
-      # 因為使用者電腦上會留著以前裝過的版本的資料夾，版本號一樣時 Claude Code 直接用那個舊資料夾，不下載新的
+      # 每個外掛決定這次出不出候選（寫進 CANDIDATE）：檔跟現在的 release 一樣就是沒有改，跟現在的候選一樣就是候選裡已經有了；
+      # 兩邊都不一樣的，version 要比 release 上現在的高，而且不能是這個外掛用過的號碼。
+      # 用過的號碼：每一版發布時留的標籤（<外掛>-v<版本>）、每一份候選留的標籤（<外掛>-candidate-v<版本>），加上開始留標籤之前發布過的（tools/used-versions.json）。
+      # 因為電腦上會留著以前裝過的版本的資料夾，版本號一樣時 Claude Code 直接用那個舊資料夾，不下載新的
       - name: 比版本號
         shell: bash
         run: |
           git fetch -q --depth=1 origin release
-          mkdir -p "$RUNNER_TEMP/current"
+          mkdir -p "$RUNNER_TEMP/current" "$RUNNER_TEMP/pending"
           git archive FETCH_HEAD | tar -xf - -C "$RUNNER_TEMP/current"
+          # 還沒有 candidate 分支（第一次）：候選就是現在的 release
+          if [ -n "$(git ls-remote --heads origin candidate)" ]; then
+            git fetch -q --depth=1 origin candidate
+            git archive FETCH_HEAD | tar -xf - -C "$RUNNER_TEMP/pending"
+          else
+            cp -a "$RUNNER_TEMP/current/." "$RUNNER_TEMP/pending/"
+          fi
           tags=$(git ls-remote --tags origin | sed "s#.*refs/tags/##")
           bumped=0
           blocked=0
           for plugin in "$RUNNER_TEMP"/release/plugins/*/; do
             name=$(basename "$plugin")
             current="$RUNNER_TEMP/current/plugins/$name"
+            pending="$RUNNER_TEMP/pending/plugins/$name"
             new=$(node -p "require('${plugin}.claude-plugin/plugin.json').version")
             if [ -d "$current" ] && diff -rq "$current" "$plugin" > /dev/null; then
               echo "$name：沒有改"
               continue
             fi
-            used=$(printf "%s\n" "$tags" | sed -n "s/^$name-v//p"; node -p "(require('./tools/used-versions.json')['$name'] || []).join('\n')")
+            if [ -d "$pending" ] && diff -rq "$pending" "$plugin" > /dev/null; then
+              echo "$name：$new，候選裡已經是這一份"
+              continue
+            fi
+            used=$(printf "%s\n" "$tags" | sed -n "s/^$name-v//p; s/^$name-candidate-v//p"; node -p "(require('./tools/used-versions.json')['$name'] || []).join('\n')")
             if printf "%s\n" "$used" | grep -qxF "$new"; then
-              echo "::notice::$name 的 version（$new）以前用過，這次不發布；換一個沒用過的號碼"
+              echo "::notice::$name 的 version（$new）以前用過，這次不出候選；換一個沒用過的號碼"
               blocked=1
               continue
             fi
             if [ ! -d "$current" ]; then
-              echo "$name：release 上沒有，發布 $new"
+              echo "$name：release 上沒有，候選 $new"
               bumped=1
               continue
             fi
@@ -341,18 +355,20 @@ jobs:
               echo "$name：$old → $new"
               bumped=1
             else
-              echo "::notice::$name 的檔改了，但 version（$new）沒有比 release 上的（$old）高，這次不發布"
+              echo "::notice::$name 的檔改了，但 version（$new）沒有比 release 上的（$old）高，這次不出候選"
               blocked=1
             fi
           done
-          echo "PUBLISH=$([ $bumped = 1 ] && [ $blocked = 0 ] && echo yes || echo no)" >> "$GITHUB_ENV"
+          echo "CANDIDATE=$([ $bumped = 1 ] && [ $blocked = 0 ] && echo yes || echo no)" >> "$GITHUB_ENV"
 
-      - name: 寫入 release
-        if: env.PUBLISH == 'yes'
+      # 候選只留最新的一份（candidate 分支，不留歷史）；release 不動，也不標發布的標籤
+      - name: 寫入 candidate
+        if: env.CANDIDATE == 'yes'
         shell: bash
         run: |
+          remote="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           cd "$RUNNER_TEMP/release"
-          git init -q -b release
+          git init -q -b candidate
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
@@ -360,15 +376,75 @@ jobs:
           # 整包有幾百 MB：一次送完（預設會分段送，GitHub 中途回 408 斷線）；斷線就再送，最多 3 次
           git config http.postBuffer 524288000
           for attempt in 1 2 3; do
-            git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" release && break
+            git push -q --force "$remote" candidate && break
             [ "$attempt" = 3 ] && exit 1
             sleep 15
           done
-          # 每一版留一份：每個外掛的這一版還沒有標籤（<外掛>-v<版本>）就標在這次的提交上；release 不留歷史，舊版靠標籤留著，退版（rollback.yml）從這裡拿
+          echo "候選：$(git rev-parse HEAD)"
+          # 候選用過的版本號記下來：這個外掛的這一版還沒有發布的標籤、也沒有候選的標籤，就標 <外掛>-candidate-v<版本>；
+          # 標在產生這一份的 dev 提交上，不標在候選那一份上（那樣每一份候選的幾百 MB 都會留著）
+          cd "$GITHUB_WORKSPACE"
+          for plugin in "$RUNNER_TEMP"/release/plugins/*/; do
+            name=$(basename "$plugin")
+            version=$(node -p "require('${plugin}.claude-plugin/plugin.json').version")
+            if [ -z "$(git ls-remote --tags "$remote" "refs/tags/$name-v$version" "refs/tags/$name-candidate-v$version")" ]; then
+              git tag "$name-candidate-v$version" "$GITHUB_SHA" && git push -q "$remote" "refs/tags/$name-candidate-v$version" && echo "候選用掉：$name $version"
+            fi
+          done
+
+      # 發布：tools/published.json（{"candidate": "<候選那一份的提交>"}）寫的那一份候選，原樣變成 release（同一個提交），標上發布的標籤。
+      # 那個檔只在作者的電腦實際用過那一份、逐段確認過之後才改（改了它的那一次推，推之前 tools/prepush.sh 會查）。
+      # 寫的那一份已經發布過：不動。寫的不是現在的候選、或版本號沒有比 release 上的高：這個工作失敗，release 不動。
+      - name: 發布
+        shell: bash
+        run: |
+          [ -f tools/published.json ] || { echo "沒有 tools/published.json：不發布"; exit 0; }
           remote="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          for plugin in plugins/*/; do
-            tag="$(basename "$plugin")-v$(node -p "require('./${plugin}.claude-plugin/plugin.json').version")"
-            if [ -z "$(git ls-remote --tags "$remote" "refs/tags/$tag")" ]; then
-              git tag "$tag" && git push -q "$remote" "refs/tags/$tag" && echo "留一份：$tag"
+          want=$(node -p "require('./tools/published.json').candidate")
+          printf "%s" "$want" | grep -qE "^[0-9a-f]{40}$" || { echo "::error::tools/published.json 的 candidate 不是一個提交的完整編號：$want"; exit 1; }
+          tags=$(git ls-remote --tags "$remote")
+          # 發布的標籤標在發布的那一份上，所以有標籤指著它就是發布過了
+          if printf "%s\n" "$tags" | grep -q "^$want"; then
+            echo "$want 已經發布過"
+            exit 0
+          fi
+          head=$(git ls-remote --heads "$remote" candidate | cut -f1)
+          if [ "$want" != "$head" ]; then
+            echo "::error::tools/published.json 要發布的（$want）不是現在的候選（$head），沒有發布"
+            exit 1
+          fi
+          git fetch -q --depth=1 origin candidate
+          mkdir -p "$RUNNER_TEMP/publish" "$RUNNER_TEMP/now"
+          git archive FETCH_HEAD | tar -xf - -C "$RUNNER_TEMP/publish"
+          git fetch -q --depth=1 origin release
+          git archive FETCH_HEAD | tar -xf - -C "$RUNNER_TEMP/now"
+          # 候選出來之後 release 可能動過（例：退版）：有改的外掛，version 還是要比 release 上現在的高、沒發布過
+          for plugin in "$RUNNER_TEMP"/publish/plugins/*/; do
+            name=$(basename "$plugin")
+            now="$RUNNER_TEMP/now/plugins/$name"
+            new=$(node -p "require('${plugin}.claude-plugin/plugin.json').version")
+            if [ -d "$now" ] && diff -rq "$now" "$plugin" > /dev/null; then
+              continue
+            fi
+            if printf "%s\n" "$tags" | grep -q "refs/tags/$name-v$new$"; then
+              echo "::error::$name $new 已經發布過別的內容，沒有發布"
+              exit 1
+            fi
+            if [ -d "$now" ]; then
+              old=$(node -p "require('$now/.claude-plugin/plugin.json').version")
+              if [ "$old" = "$new" ] || [ "$(printf "%s\n%s\n" "$old" "$new" | sort -V | tail -1)" != "$new" ]; then
+                echo "::error::$name 的 version（$new）沒有比 release 上的（$old）高，沒有發布"
+                exit 1
+              fi
+              echo "$name：$old → $new"
+            fi
+          done
+          git push -q --force "$remote" "$want:refs/heads/release"
+          echo "發布：$want"
+          # 每一版留一份：每個外掛的這一版還沒有標籤（<外掛>-v<版本>）就標在這一份上；release 不留歷史，舊版靠標籤留著，退版（rollback.yml）從這裡拿
+          for plugin in "$RUNNER_TEMP"/publish/plugins/*/; do
+            tag="$(basename "$plugin")-v$(node -p "require('${plugin}.claude-plugin/plugin.json').version")"
+            if ! printf "%s\n" "$tags" | grep -q "refs/tags/$tag$"; then
+              git tag "$tag" "$want" && git push -q "$remote" "refs/tags/$tag" && echo "留一份：$tag"
             fi
           done

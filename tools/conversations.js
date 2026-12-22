@@ -1,6 +1,8 @@
 // 這台電腦上實際開著的每一段對話，換到現在裝著的這一版外掛之後，進來的第一則訊息有沒有拿到規則、private 有沒有留版。
-// 用法：node tools/conversations.js（只讀 Claude Code 自己的紀錄和 private 的 git 紀錄，不改任何東西、不送訊息）
-// 一段對話什麼時候換到這一版：Claude Code 在外掛資料夾的 .in_use/<行程編號> 記的時間（對話閒下來才換，正在跑的那一輪照舊版跑完）。
+// 用法：node tools/conversations.js [要發布的那一份候選的提交]（只讀 Claude Code 自己的紀錄和 private 的 git 紀錄，不改任何東西、不送訊息）
+// 給了提交（發布前 tools/prepush.sh 會給）：這台裝著的每個外掛都要是從那一份裝的，不是就不算確認過。
+// 一段對話什麼時候換到這一版：Claude Code 在外掛資料夾的 .in_use/<行程編號> 記的時間（對話閒下來才換，正在跑的那一輪照舊版跑完）；
+// 行程一開起來就是這一版的（重開、新開的對話），從行程開始的時間算，開對話時交的規則才算得到。
 // 每段一行：對話｜換到這一版的時間｜之後第一則訊息（時間、誰送的）｜規則｜private。
 // 算確認過（結束碼 0）：沒有一段是「沒到」「沒留」，而且三種都至少看到一段：使用者打字的、別的對話傳來的、分兩格的專案留了版的；缺哪一種會列出來。
 const fs = require('fs');
@@ -18,12 +20,25 @@ const clock = time => new Date(time).toLocaleTimeString('zh-TW', { hour12: false
 
 // 每個外掛：裝在哪、哪一版、每段對話要有幾筆「這一版交過了」的紀錄（wei 是每個 hook 一筆）
 const plugins = market.plugins.map(({ name }) => {
-  const [{ installPath, version }] = installed[`${name}@${market.name}`];
+  const [{ installPath, version, gitCommitSha }] = installed[`${name}@${market.name}`];
   const hooks = JSON.parse(fs.readFileSync(path.join(installPath, 'hooks', 'hooks.json'), 'utf8')).hooks;
   const running = JSON.parse(fs.readFileSync(path.join(installPath, 'text', 'running.json'), 'utf8')).dir;
   const parts = hooks.UserPromptSubmit.reduce((count, group) => count + group.hooks.length, 0);
-  return { name, installPath, version, parts, marks: path.join(home, 'plugins', 'data', `${name}-${market.name}`, running) };
+  return { name, installPath, version, gitCommitSha, parts, marks: path.join(home, 'plugins', 'data', `${name}-${market.name}`, running) };
 });
+
+// 這個行程從什麼時候起用這個外掛的這一版；還沒用到是 0。
+// .in_use/<行程編號> 的內容有行程開始的時間（procStartFt，Windows 的時間格式）：別的版本的資料夾裡有同一個行程，就是中途換過來的，從這個檔的時間算；沒有就從行程開始算
+function loaded(plugin, pid) {
+  const own = read(path.join(plugin.installPath, '.in_use', pid));
+  if (!own) return 0;
+  const born = String(JSON.parse(own).procStartFt);
+  const versions = path.dirname(plugin.installPath);
+  const moved = fs.readdirSync(versions).filter(version => path.join(versions, version) !== plugin.installPath)
+    .some(version => { const other = read(path.join(versions, version, '.in_use', pid)); return other && String(JSON.parse(other).procStartFt) === born; });
+  const changed = fs.statSync(path.join(plugin.installPath, '.in_use', pid)).mtimeMs;
+  return moved || !/^\d{17,18}$/.test(born) ? changed : Math.min(changed, Number(BigInt(born) / 10000n) - 11644473600000);
+}
 
 // 開著的對話：每個 Claude Code 行程的編號和它的對話編號
 function conversations() {
@@ -86,7 +101,7 @@ function kept(message) {
   const rows = [];
   const seen = new Set();
   for (const { pid, session } of conversations()) {
-    const times = plugins.map(plugin => { try { return fs.statSync(path.join(plugin.installPath, '.in_use', pid)).mtimeMs; } catch { return 0; } });
+    const times = plugins.map(plugin => loaded(plugin, pid));
     const since = Math.max(...times);
     if (times.includes(0)) { rows.push([session.slice(0, 8), '還沒換到這一版', '', '', '', true]); continue; }
     const { message, given } = await after(session, since);
@@ -101,5 +116,8 @@ function kept(message) {
   rows.forEach(row => console.log(row.slice(0, 5).join('｜')));
   const unseen = ['使用者打字', '別的對話傳來', '分兩格的專案留了版'].filter(kind => !seen.has(kind));
   if (unseen.length) console.log(`還沒看到：${unseen.join('、')}`);
-  process.exit(rows.every(row => row[5]) && !unseen.length ? 0 : 1);
+  const wanted = process.argv[2];
+  const others = plugins.filter(plugin => wanted && plugin.gitCommitSha !== wanted);
+  if (others.length) console.log(`這台裝的不是要發布的那一份（${wanted}）：${others.map(plugin => `${plugin.name} 是從 ${plugin.gitCommitSha} 裝的`).join('、')}`);
+  process.exit(rows.every(row => row[5]) && !unseen.length && !others.length ? 0 : 1);
 })();

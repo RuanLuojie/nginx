@@ -8,6 +8,7 @@
 #   git config core.hooksPath tools/hooks
 #   git config prepush.runtime <一份 wei 的 runtime 資料夾，裡面有 python.exe>（Windows 跑 Python 寫的測試用）
 #   git config prepush.stdlib  <Python 3.12 標準函式庫的資料夾（Lib）；wei 自帶的 Python 拿掉了 unittest，測試要用>
+# 發布：把這台裝著、逐段確認過的那一份候選的提交寫進 tools/published.json 再推；這裡會自己跑 node tools/conversations.js <那個提交>，沒過不推。
 # 這裡跑不到、要等自動建置的：
 #   - Alpine（musl）兩個平台、ARM64 兩個平台的編譯和檢查（這台是 x64，映像是 Ubuntu）
 #   - wei 自帶的 Python 在每個平台跑每一個 hook（tools/runtime/check.py）、打包：要先下載各平台的 Python
@@ -34,12 +35,12 @@ step() {
   tail -60 "$log"
   echo "$name" >> "$out/failed"
 }
-# 這次會 commit 的內容（git add . 之後的樣子），不動真的暫存區
+# 這次會 commit 的內容（git add . 之後的樣子），不動真的暫存區；只拿一次，下面每一樣檢查看的都是同一份
 snapshot() { ( cp "$(git rev-parse --git-path index)" "$out/index" && GIT_INDEX_FILE="$out/index" && export GIT_INDEX_FILE && git add -A 2> /dev/null && git write-tree ); }
+tree=$(snapshot) || { echo "[推之前] 拿不到這次會 commit 的內容"; exit 1; }
 # 把那份內容送進映像，在裡面跑 tools/test.sh。Git Bash 會把 /repo 這種路徑改成 Windows 路徑，交給 docker 的時候關掉
 repo=$(pwd -W 2>/dev/null || pwd)
 linux() {
-  tree=$(snapshot) || return 1
   git -c core.autocrlf=false archive "$tree" | MSYS_NO_PATHCONV=1 docker run --rm -i --pull=never --network none \
     -v "$repo/plugins/ssot/model/model.safetensors:/model.safetensors:ro" "$image" \
     sh -c 'mkdir /repo && tar -xf - -C /repo && cp /model.safetensors /repo/plugins/ssot/model/ && cd /repo && sh tools/test.sh'
@@ -47,10 +48,18 @@ linux() {
 # 在 Windows 用 wei 自帶的 Python 跑一個外掛的測試
 windows() { PYTHONPATH="$stdlib;$stdlib/../DLLs" "$runtime/python.exe" -B -m unittest discover -s "plugins/$1/tests" -p 'test_*.py'; }
 picked() { d=$(mktemp -d) && bash tools/release.sh "$d/release" && ! find "$d/release" \( -name tests -o -name PLAN.md -o -path '*/plugins/*/src' \) | grep -q .; r=$?; rm -rf "$d"; return $r; }
-# 照發布的編法編成 Windows 直接能跑的一支，放到外掛裡（bin/<外掛>.exe，git 不收）
-publish() { dotnet publish "plugins/$1/src/$2" -c Release -r win-x64 -o "$out/$1" && cp "$out/$1/$1.exe" "plugins/$1/bin/$1.exe"; }
+# 照發布的編法編成 Windows 直接能跑的一支，放到外掛裡（bin/<外掛>.exe，git 不收）。
+# 編的時候 Visual Studio 的腳本會叫 vswhere.exe，只靠「目前的資料夾」找它；環境設了不從目前的資料夾找程式（NoDefaultCurrentDirectoryInExePath，例：Claude Code 裡）就找不到、編不成，
+# 所以編的時候把它所在的資料夾（Visual Studio Installer，位置是固定的）放進 PATH
+installer="$(cygpath -u "$(printenv 'ProgramFiles(x86)')")/Microsoft Visual Studio/Installer"
+publish() { PATH="$PATH:$installer" dotnet publish "plugins/$1/src/$2" -c Release -r win-x64 -o "$out/$1" && cp "$out/$1/$1.exe" "plugins/$1/bin/$1.exe"; }
+
+# 這次推的是發布（tools/published.json 寫的那一份候選跟 origin/dev 上的不一樣）：那一份要是這台裝著的，而且這台開著的對話逐段確認過
+publishing() { ! git diff --quiet origin/dev "$tree" -- tools/published.json; }
+confirmed() { node tools/conversations.js "$(node -p "require('./tools/published.json').candidate")"; }
 
 step "Linux｜映像裡跑 tools/test.sh" linux &
+publishing && step "發布｜這台實際用過要發布的那一份" confirmed
 step "發布的檔挑得出來" picked
 step "Windows｜宣告檔" node tools/manifests.js
 step "Windows｜編 ssot 的測試" dotnet build -c Release plugins/ssot/tests
