@@ -1,69 +1,67 @@
 #!/bin/sh
 # 推之前跑（git 要推的時候自己叫：tools/hooks/pre-push）。有一樣沒過就結束碼 1，git 就不推。
-# 跑什麼：自動建置「測試」那個工作在 Linux 上跑的每一組測試，在這台電腦的 Linux 容器裡跑；同樣的測試在 Windows 再跑一次；
-# 兩支程式照發布時的編法編成 Windows 直接能跑的一支，跑 disegno 的檢查。
-# 不下載東西：容器只用這台已經有的映像（--pull=never）、不接網路、專案掛成唯讀。
+# Linux：跟自動建置的「測試」工作同一份映像（tools/ci/Dockerfile）、同一支指令（tools/test.sh）、不接網路；
+#        送進去的是這次會 commit 的內容（換行跟自動建置拿到的一樣），不是工作資料夾。
+# Windows：每個外掛的測試再跑一次；ssot、disegno 照發布的編法編成直接能跑的一支，跑這個平台的檢查。
+# 不下載東西（--pull=never）。映像要先建好；tools/ci/Dockerfile 或專案檔（.csproj）改了，映像的名字跟著變，沒重建就不過。
 # 這台電腦的事寫在這個 repo 的 git 設定裡（不進 repo），clone 之後設一次：
 #   git config core.hooksPath tools/hooks
-#   git config prepush.image   <有 .NET 10 執行環境的 Linux 映像>
-#   git config prepush.runtime <一份 wei 的 runtime 資料夾：裡面有 python.exe 和 linux-glibc-x64/bin/python3.12>
+#   git config prepush.runtime <一份 wei 的 runtime 資料夾，裡面有 python.exe>（Windows 跑 Python 寫的測試用）
 #   git config prepush.stdlib  <Python 3.12 標準函式庫的資料夾（Lib）；wei 自帶的 Python 拿掉了 unittest，測試要用>
-# 跟自動建置不一樣的地方：Linux 上 disegno 測的是同一份程式用 .NET 執行環境跑，不是編成直接能跑的那一支；
-# wei 的測試用 wei 自帶的 Python 3.12（自動建置用 python:3.12-alpine：同一版，C 函式庫不同）。
+# 這裡跑不到、要等自動建置的：
+#   - Alpine（musl）兩個平台、ARM64 兩個平台的編譯和檢查（這台是 x64，映像是 Ubuntu）
+#   - wei 自帶的 Python 在每個平台跑每一個 hook（tools/runtime/check.py）、打包：要先下載各平台的 Python
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 setting() { git config "prepush.$1" || { echo "[推之前] 還沒設定：git config prepush.$1 <值>（說明在 tools/prepush.sh 開頭）" >&2; return 1; }; }
-image=$(setting image) || exit 1
 runtime=$(setting runtime) || exit 1
 stdlib=$(setting stdlib) || exit 1
+# 映像的名字帶著 Dockerfile 和專案檔的內容算出來的編號：內容一改就是另一個名字，不會拿舊的映像跑
+image=nginx-test:$(cat tools/ci/Dockerfile plugins/ssot/src/Ssot/Ssot.csproj plugins/ssot/tests/Tests.csproj plugins/disegno/src/Disegno/Disegno.csproj | tr -d '\r' | sha256sum | cut -c1-12)
+docker image inspect "$image" > /dev/null 2>&1 || {
+  echo "[推之前] 沒有這一版的測試映像。先建（會下載，要接網路）：docker build -t $image -f tools/ci/Dockerfile ."
+  exit 1
+}
 out=$(mktemp -d)
 : > "$out/failed"
-# 跑一樣檢查：過了印一行；沒過印紀錄的最後 30 行，記進沒過的清單
+# 跑一樣檢查：過了印一行（映像裡跑的那一支印的每一行也列出來）；沒過印紀錄的最後 60 行，記進沒過的清單
 step() {
   name=$1; shift
   log=$(mktemp "$out/log.XXXXXX")
-  "$@" > "$log" 2>&1 && { echo "[推之前] 過　　$name"; return 0; }
-  echo "[推之前] 沒過　$name（紀錄的最後 30 行，整份在 $log）"
-  tail -30 "$log"
+  "$@" > "$log" 2>&1 && { echo "[推之前] 過　　$name"; grep '^\[測試\]' "$log" | sed 's/^/           /'; return 0; }
+  echo "[推之前] 沒過　$name（紀錄的最後 60 行，整份在 $log）"
+  tail -60 "$log"
   echo "$name" >> "$out/failed"
 }
-# 在 Linux 容器裡跑一段指令。Git Bash 會把 /repo 這種路徑改成 Windows 路徑，交給 docker 的時候關掉；掛載用 Windows 寫法的路徑
+# 這次會 commit 的內容（git add . 之後的樣子），不動真的暫存區
+snapshot() { ( cp "$(git rev-parse --git-path index)" "$out/index" && GIT_INDEX_FILE="$out/index" && export GIT_INDEX_FILE && git add -A 2> /dev/null && git write-tree ); }
+# 把那份內容送進映像，在裡面跑 tools/test.sh。Git Bash 會把 /repo 這種路徑改成 Windows 路徑，交給 docker 的時候關掉
 repo=$(pwd -W 2>/dev/null || pwd)
 linux() {
-  MSYS_NO_PATHCONV=1 docker run --rm --pull=never --network none --entrypoint sh -e HOME=/tmp/home -e PYTHONPATH=/std \
-    -v "$repo:/repo:ro" -v "$runtime/linux-glibc-x64:/py:ro" -v "$stdlib:/std:ro" -w /repo "$image" -c "$1"
+  tree=$(snapshot) || return 1
+  git -c core.autocrlf=false archive "$tree" | MSYS_NO_PATHCONV=1 docker run --rm -i --pull=never --network none \
+    -v "$repo/plugins/ssot/model/model.safetensors:/model.safetensors:ro" "$image" \
+    sh -c 'mkdir /repo && tar -xf - -C /repo && cp /model.safetensors /repo/plugins/ssot/model/ && cd /repo && sh tools/test.sh'
 }
 # 在 Windows 用 wei 自帶的 Python 跑一個外掛的測試
 windows() { PYTHONPATH="$stdlib;$stdlib/../DLLs" "$runtime/python.exe" -B -m unittest discover -s "plugins/$1/tests" -p 'test_*.py'; }
 picked() { d=$(mktemp -d) && bash tools/release.sh "$d/release" && ! find "$d/release" \( -name tests -o -name PLAN.md -o -path '*/plugins/*/src' \) | grep -q .; r=$?; rm -rf "$d"; return $r; }
-# Linux 上 disegno 的測試啟動 bin/linux-glibc-x64/disegno：放一支轉到剛編好的那一份，測完拿掉（git 不收這個位置）
-# 編成一支的程式從自己的位置找外掛資料夾；這一支替它把位置交出去（測試會把 bin/ 複製到別處再跑）
-shim=plugins/disegno/bin/linux-glibc-x64
-disegno_linux() {
-  mkdir -p "$shim" && printf '#!/bin/sh\nhere=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)\nCLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$here}" exec dotnet /repo/plugins/disegno/src/Disegno/bin/Release/net10.0/disegno.dll "$@"\n' > "$shim/disegno" \
-    && linux '/py/bin/python3.12 -B -m unittest discover -s plugins/disegno/tests -p "test_*.py"'; r=$?
-  rm -f "$shim/disegno"; rmdir "$shim" 2>/dev/null
-  return $r
-}
+# 照發布的編法編成 Windows 直接能跑的一支，放到外掛裡（bin/<外掛>.exe，git 不收）
+publish() { dotnet publish "plugins/$1/src/$2" -c Release -r win-x64 -o "$out/$1" && cp "$out/$1/$1.exe" "plugins/$1/bin/$1.exe"; }
 
-step "宣告檔" node tools/manifests.js
+step "Linux｜映像裡跑 tools/test.sh" linux &
 step "發布的檔挑得出來" picked
-step "編 ssot 的測試" dotnet build -c Release plugins/ssot/tests
-step "編 disegno" dotnet build -c Release plugins/disegno/src/Disegno
+step "Windows｜宣告檔" node tools/manifests.js
+step "Windows｜編 ssot 的測試" dotnet build -c Release plugins/ssot/tests
 PATH="$PATH:/c/Program Files (x86)/Microsoft Visual Studio/Installer"
-step "Windows｜編 disegno 的程式" dotnet publish plugins/disegno/src/Disegno -c Release -r win-x64 -o "$out/disegno"
-step "Windows｜編 ssot 的程式" dotnet publish plugins/ssot/src/Ssot -c Release -r win-x64 -o "$out/ssot"
-cp "$out/disegno/disegno.exe" plugins/disegno/bin/disegno.exe 2>/dev/null
-
-# 測試：Linux、Windows 各三組，同時跑
-step "Linux｜ssot 的測試" linux 'dotnet plugins/ssot/tests/bin/Release/net10.0/Tests.dll' &
-step "Linux｜wei 的測試" linux '/py/bin/python3.12 -B -m unittest discover -s plugins/wei/tests -p "test_*.py"' &
-step "Linux｜disegno 的測試" disegno_linux &
+step "Windows｜編 ssot" publish ssot Ssot
+step "Windows｜編 disegno" publish disegno Disegno
+step "Windows｜ssot 這個平台的檢查" node tools/ssot/check.js plugins/ssot windows-x64 &
+step "Windows｜disegno 這個平台的檢查" sh tools/disegno/check.sh plugins/disegno windows-x64 &
 step "Windows｜ssot 的測試" dotnet run --project plugins/ssot/tests -c Release --no-build &
 step "Windows｜wei 的測試" windows wei &
 step "Windows｜disegno 的測試" windows disegno &
 wait
-step "Windows｜disegno 交得出指路" sh tools/disegno/check.sh plugins/disegno windows-x64
 
 [ -s "$out/failed" ] && { echo "[推之前] 沒過：$(tr '\n' ' ' < "$out/failed")。沒有推；紀錄在 $out"; exit 1; }
 rm -rf "$out"

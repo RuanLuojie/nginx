@@ -59,7 +59,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         if: ${{ steps.cache.outputs.cache-hit != 'true' && !matrix.platform.container }}
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '10.0.405'
 
       # Windows 的 NativeAOT 用 vswhere 找 Visual Studio 的連結器
       - name: 編（Windows）
@@ -99,15 +99,13 @@ jobs:
           path: ${{ matrix.program.name }}.tar.gz
           retention-days: 7
 
+  # 跟本機推之前的檢查（tools/prepush.sh）同一份映像（tools/ci/Dockerfile）、同一支指令（tools/test.sh）、不接網路：
+  # 把 ssot、disegno 編成 Linux 直接能跑的一支、跑這個平台的檢查、每個外掛的測試、宣告檔的檢查
   test:
     name: 測試
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
 
       # ssot 的測試要向量模型（tools/ssot/model.json 沒改就用上次下載的）
       - uses: actions/cache@v4
@@ -119,39 +117,13 @@ jobs:
         shell: bash
         run: bash tools/ssot/model.sh plugins/ssot
 
-      # 每個外掛的 tests/ 各跑一次：有 test_*.py 的用 Python 跑，有 .csproj 的用 dotnet 跑；一個失敗整個就失敗
-      # disegno 的測試測的是編好的程式：先編出這台機器的那一支
-      - name: 編 disegno
+      - name: 建測試用的映像
         shell: bash
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang zlib1g-dev > /dev/null
-          dotnet publish plugins/disegno/src/Disegno -c Release -r linux-x64 -o "$RUNNER_TEMP/disegno"
-          mkdir -p plugins/disegno/bin/linux-glibc-x64 && cp "$RUNNER_TEMP/disegno/disegno" plugins/disegno/bin/linux-glibc-x64/
+        run: docker build -q -t nginx-test -f tools/ci/Dockerfile .
 
-      - name: 單元測試
+      - name: 測試
         shell: bash
-        run: |
-          for plugin in plugins/*/; do
-            [ -d "${plugin}tests" ] || continue
-            echo "::group::${plugin}"
-            # 外掛裡有這台機器編好的程式（bin/<平台>/）：測試要啟動它，直接用這台的 Python 跑；其他的在容器裡跑
-            if ls "${plugin}tests"/test_*.py > /dev/null 2>&1 && ls -d "${plugin}"bin/*/ > /dev/null 2>&1; then
-              python3 -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
-            elif ls "${plugin}tests"/test_*.py > /dev/null 2>&1; then
-              docker run --rm -v "$PWD:/repo" -w /repo python:3.12-alpine \
-                python -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
-            fi
-            if ls "${plugin}tests"/*.csproj > /dev/null 2>&1; then
-              dotnet run --project "${plugin}tests" -c Release
-            fi
-            echo "::endgroup::"
-          done
-
-      # marketplace.json 列的每個外掛：plugin.json 的 name 跟清單一樣、version 是 x.y.z；hooks.json、.mcp.json 有的話要是 JSON
-      - name: 檢查宣告檔
-        shell: bash
-        run: node tools/manifests.js
+        run: docker run --rm --network none -v "$PWD:/repo" -w /repo nginx-test sh tools/test.sh
 
   # 挑出要發布的檔，再把 wei 自帶的 Python 放進去（tools/runtime/build.sh）；打成一包給下面的檢查和發布用
   # 打成 git（bundle），下面每台機器用 git clone 拿檔，跟使用者從市集裝外掛一樣（Claude Code 是 git clone 再複製）；

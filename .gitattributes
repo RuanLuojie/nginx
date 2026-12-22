@@ -4,5 +4,6 @@ plugins/wei/runtime/python text eol=lf
 plugins/ssot/bin/ssot text eol=lf
 plugins/disegno/bin/disegno text eol=lf
 tools/hooks/pre-push text eol=lf
+tools/ci/Dockerfile text eol=lf
 # Windows 的 .bat 換行一定要是 CRLF，不然 cmd 會讀錯行
 *.bat text eol=crlf
