@@ -226,7 +226,7 @@ class Collide(unittest.TestCase):
                  {'type': 'user', 'message': {'content': '第三句'}})
         self.draft('C17')
         material = self.material('C17').read_text(encoding='utf-8')
-        sentences = material.split('## 使用者在這段對話打的每一句')[1].split('## 這句話之後改過的檔')[0]
+        sentences = material.split('## 使用者在這段對話打的每一句')[1].split('## 這句話之後用 Write、Edit 改過的檔')[0]
         self.assertIn('第一句' + TEXT['sentence_sep'] + '第二句 {{prompt}}' + TEXT['sentence_sep'] + '第三句', sentences)
         for text in ('擋下', '對話摘要', '工具結果', '提醒', 'task-id'):
             self.assertNotIn(text, sentences)
@@ -240,6 +240,46 @@ class Collide(unittest.TestCase):
         self.addCleanup(shutil.rmtree, style, True)
         self.draft('C17')
         self.assertIn('- ' + str(style), self.material('C17').read_text(encoding='utf-8'))
+
+    def test_material_lists_what_was_written_since_the_sentence(self):
+        # 改過的檔從對話紀錄拿，不掃資料夾（別的對話在同一個資料夾改的不會混進來）；草稿不算；同一個檔只列一次；
+        # 使用者的話裡有特別的換行字元（U+2028）、紀錄最後一行還沒寫完，都不影響
+        say('C40', '幫我改首頁')
+        (self.project / '別的對話改的.md').write_text('x', encoding='utf-8')
+        def wrote(name, path, stamp):
+            return {'type': 'assistant', 'timestamp': stamp, 'message': {'content': [{'type': 'tool_use', 'name': name, 'input': {'file_path': str(path)}}]}}
+        self.log({'type': 'user', 'message': {'content': '前一段\u2028後一段'}},
+                 wrote('Write', self.project / '之前改的.md', '2000-01-01T00:00:00'),
+                 wrote('Write', self.project / '首頁.md', '2999-01-01T00:00:00'), wrote('Edit', self.project / '首頁.md', '2999-01-01T00:00:01'),
+                 wrote('Read', self.project / '只讀的.md', '2999-01-01T00:00:02'), wrote('Write', DATA / TEXT['drafts_dir'] / 'C40.md', '2999-01-01T00:00:03'))
+        with open(self.transcript, 'a', encoding='utf-8') as record:
+            record.write('{"type": "user", "message": {"content": "寫到一半')
+        self.draft('C40')
+        material = self.material('C40').read_text(encoding='utf-8')
+        listed = material.split('## 這句話之後用 Write、Edit 改過的檔')[1].split('## 規則')[0].strip()
+        self.assertEqual(listed, '- ' + str(self.project / '首頁.md'))
+        self.assertIn('前一段\u2028後一段', material)
+
+    def test_a_draft_that_was_not_handled_is_finished_at_the_end(self):
+        # 草稿存了，存好時的 hook 卻被停掉（草稿檔還在）：結束回覆時補做、交材料，不叫它重存，也顯示給使用者；再結束就放行
+        say('C41', '幫我改首頁')
+        draft = DATA / TEXT['drafts_dir'] / 'C41.md'
+        draft.parent.mkdir(parents=True, exist_ok=True)
+        draft.write_text('改好了，首頁剩四個視窗。', encoding='utf-8')
+        late = self.stop('C41', '改好了，首頁剩四個視窗。')
+        self.assertEqual(late['decision'], 'block')
+        self.assertTrue(late['reason'].startswith(TEXT['stop_late']))
+        self.assertIn(str(self.material('C41')), late['reason'])
+        self.assertEqual(late['systemMessage'], TEXT['late_shown'])
+        self.assertIn('改好了，首頁剩四個視窗。', self.material('C41').read_text(encoding='utf-8'))
+        self.assertFalse(draft.exists())
+        self.assertEqual(self.stop('C41', '改好了，首頁剩四個視窗。'), {})
+        # 前一句話留下的草稿不算這一句的：照樣叫它先存
+        draft.write_text('上一句的', encoding='utf-8')
+        os.utime(draft, (0, 0))
+        say('C41', '再改一次')
+        self.assertIn(str(draft), self.stop('C41', '好了')['reason'])
+        self.assertNotIn('systemMessage', self.stop('C41', '好了'))
 
     def plan_material(self, session, path):
         hook = load_hook()
@@ -293,13 +333,6 @@ class Collide(unittest.TestCase):
         # 別段對話寫的 PLAN 不算
         say('C31', '繼續')
         self.assertIn(TEXT['no_plans'], self.got('C31', self.draft('C31')))
-
-    def test_changed_files_are_listed_when_a_tool_changed_them(self):
-        say('C5', '改一下')
-        (self.project / 'app.py').write_text('x', encoding='utf-8')
-        self.log({'type': 'assistant', 'timestamp': TS, 'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'echo x > app.py'}}]}})
-        self.draft('C5')
-        self.assertIn('app.py', self.material('C5').read_text(encoding='utf-8'))
 
     def edit_plan(self, session, path, text):
         # 父 AI 用 Edit 改 PLAN：改之前（PreToolUse）留下現在的內容，改好（PostToolUse）撞那一份
@@ -537,8 +570,9 @@ class PlanFirst(unittest.TestCase):
         plan.write_text('x', encoding='utf-8')
         hook['TEXT']['walk_limit'] = 0
         record = {hook['key_of'](plan): [str(plan)]}
-        self.assertEqual(hook['changed_plans'](str(self.project), 0.0, record), [str(plan)])
-        self.assertEqual(hook['changed_plans'](str(self.project), 0.0, {}), [])
+        self.assertEqual(hook['plans_in'](self.project), [])
+        self.assertEqual(hook['changed_plans'](str(self.project), 0.0, record, []), [str(plan)])
+        self.assertEqual(hook['changed_plans'](str(self.project), 0.0, {}, []), [])
 
     def test_a_file_changed_in_the_same_tick_as_the_sentence_counts(self):
         # 檔案時間是一格一格跳的（Linux 一格 4 毫秒）：記下那句話之後馬上改的檔，修改時間會跟那句話一樣，也要算這一句話之後改的
@@ -547,9 +581,23 @@ class PlanFirst(unittest.TestCase):
         plan.parent.mkdir(parents=True)
         plan.write_text('x', encoding='utf-8')
         same = os.path.getmtime(plan)
-        self.assertEqual(hook['newer_files'](str(self.project), same), [str(plan)])
-        hook['TEXT']['walk_limit'] = 0
-        self.assertEqual(hook['changed_plans'](str(self.project), same, {hook['key_of'](plan): [str(plan)]}), [str(plan)])
+        self.assertEqual(hook['changed_plans'](str(self.project), same, {}, [str(plan)]), [str(plan)])
+        self.assertEqual(hook['changed_plans'](str(self.project), same, {hook['key_of'](plan): [str(plan)]}, []), [str(plan)])
+
+    def test_a_held_plan_is_not_searched_for(self):
+        # 每改一個檔都會問有沒有 PLAN：讀過、寫過的就不掃資料夾；要找的時候不看 research、data、run
+        hook = load_hook()
+        for cell in TEXT['private_cells']:
+            self.put(self.private / cell / 'PLAN.md')
+        self.put(self.private / 'products' / 'Shop' / 'PLAN.md')
+        self.assertEqual([pathlib.Path(path).parent.name for path in hook['plans_in'](self.private) if pathlib.Path(path).parent != self.private], ['Shop'])
+        say('P9', '幫我加一個功能')
+        self.read('P9', self.private / 'products' / 'Shop' / 'PLAN.md')
+        def searched(*_):
+            raise AssertionError('掃了資料夾')
+        hook['walk_files'] = searched
+        event = {'session_id': 'P9', 'tool_name': 'Write', 'cwd': str(self.project), 'tool_input': {'file_path': str(self.public / 'app.py')}}
+        self.assertEqual(hook['plan_first'](event), {})
 
     def test_outside_the_project_and_without_a_sentence_are_free(self):
         say('P2', '問題')

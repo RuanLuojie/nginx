@@ -140,7 +140,7 @@
               "-B",
               "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
             ],
-            "timeout": 5
+            "timeout": 30
           }
         ]
       }

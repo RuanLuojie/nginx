@@ -472,23 +472,20 @@ def now_iso():
     return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime())
 
 
-def walk_files(root):
-    # root 底下的每一個檔，跳過 .git；os.walk 碰到讀不到的資料夾會略過，不丟例外
+def walk_files(root, skip=()):
+    # root 底下的每一個檔，跳過 .git 和直接放在 root 底下、名字在 skip 的資料夾；os.walk 碰到讀不到的資料夾會略過，不丟例外
     for folder, subfolders, names in os.walk(root):
-        subfolders[:] = list(filter(lambda name: name != '.git', subfolders))
+        passed = {True: ('.git', *skip), False: ('.git',)}[folder == str(root)]
+        subfolders[:] = list(filter(lambda name: name not in passed, subfolders))
         yield from (os.path.join(folder, name) for name in names)
 
 
-def newer_files(root, since):
-    # root 底下 since 之後改過的檔；最多看 walk_limit 個檔，大資料夾也不會讓回覆卡住
-    # 修改時間跟 since 一樣的也算：作業系統記檔案時間是一格一格跳的（Linux 一格 4 毫秒），記下那句話之後馬上改的檔會落在同一格
-    return list(filter(lambda path: mtime(path) >= since, itertools.islice(walk_files(root), TEXT['walk_limit'])))
-
-
-def entries_since(event, iso):
-    # 對話紀錄裡這一句話之後的每一筆
-    lines = read_text(event.get('transcript_path', '')).splitlines()
-    return list(filter(lambda entry: str(entry.get('timestamp', '')) >= iso, map(parse_line, lines)))
+def transcript_lines(event):
+    # 對話紀錄裡用得到的行：使用者的、叫工具的。一行一行讀，不整份放進記憶體：紀錄會長到幾百 MB，整份讀成字要好幾 GB
+    # <remarks>外部依賴缺陷：檔案不在、讀不到時丟 OSError；讀到哪裡算到哪裡</remarks>
+    with contextlib.suppress(OSError):
+        with open(event.get('transcript_path', ''), 'rb') as record:
+            yield from filter(lambda line: any([b'"user"' in line, b'"tool_use"' in line]), record)
 
 
 def dicts(items):
@@ -521,10 +518,19 @@ def words_of(entry):
     return own_words('\n\n'.join(texts))
 
 
-def all_sentences(event):
-    # 使用者在這段對話打的每一句，從舊到新
-    lines = read_text(event.get('transcript_path', '')).splitlines()
-    return list(filter(None, map(words_of, filter(typed_by_user, map(parse_line, lines)))))
+def written_files(entry):
+    # 一筆紀錄裡用 Write、Edit 這類工具寫的檔；wei 自己放資料的資料夾（例：草稿）不算
+    wrote = filter(lambda block: all([block.get('type') == 'tool_use', block.get('name') in WRITE_TOOLS]), blocks_of(entry))
+    return list(filter(lambda path: all([path, not under(path, DATA)]), map(lambda block: target_of({'tool_input': block.get('input')}), wrote)))
+
+
+def heard(event, iso):
+    # 對話紀錄只讀一遍，拿出：使用者在這段對話打的每一句（從舊到新）、iso 之後用 Write、Edit 改過的檔（同一個只列一次）
+    def gist(entry):
+        return ({True: words_of, False: lambda entry: ''}[typed_by_user(entry)](entry),
+                {True: written_files, False: lambda entry: []}[str(entry.get('timestamp', '')) >= iso](entry))
+    gists = list(map(gist, map(parse_line, transcript_lines(event))))
+    return list(filter(None, (words for words, files in gists))), list(dict.fromkeys(path for words, files in gists for path in files))
 
 
 def bullets(items, empty):
@@ -533,11 +539,11 @@ def bullets(items, empty):
 
 
 def shared_text(event, turn):
-    # 撞回覆、撞 PLAN 都放的：使用者打的每一句、這句話之後改過的檔、每一條規則的路徑、對話用的風格、漏掉的角色紀錄
-    entries = entries_since(event, turn['iso'])
-    used = any(block.get('name') in CHANGE_TOOLS for entry in entries for block in blocks_of(entry))
-    files = {True: lambda: newer_files(str(event.get('cwd', '')), turn['time']), False: list}[used]()[:TEXT['list_limit']]
-    sentences = TEXT['sentence_sep'].join(all_sentences(event))
+    # 撞回覆、撞 PLAN 都放的：使用者打的每一句、這句話之後用 Write、Edit 改過的檔、每一條規則的路徑、對話用的風格、漏掉的角色紀錄。
+    # 改過的檔從對話紀錄拿，不掃資料夾：硬碟忙的時候掃幾萬個檔要好幾分鐘，hook 會先被停掉
+    typed, written = heard(event, turn['iso'])
+    files = written[:TEXT['list_limit']]
+    sentences = TEXT['sentence_sep'].join(typed)
     talking = list(filter(lambda folder: (folder / TEXT['style_conversation_mark']).exists(), style_folders()))
     return fill(TEXT['shared'], sentences={True: sentences, False: TEXT['no_sentences']}[bool(sentences)], files=bullets(files, TEXT['no_files']),
                 rule_paths=bullets(rule_files(), TEXT['no_files']), styles=bullets(talking, TEXT['no_style']), roles=ROLES)
@@ -637,13 +643,17 @@ def block(reason):
 
 def stopped(event):
     # 父 AI 要結束回覆：這一句話還沒撞過草稿就擋下，叫它先存草稿；撞過了就放行，照撞的結果改好的定稿不再撞第二次；
-    # 沒記到使用者這一句話就不擋
+    # 沒記到使用者這一句話就不擋。這一句話的草稿存了、卻還在（處理好的會刪掉）：存好時那個 hook 沒做完（例：超過時間上限被停掉），
+    # 現在補做，擋下時交材料，不叫它重存；也顯示給使用者
     session = str(event.get('session_id', ''))
     turn = load_turn(session)
-    draft = str(DRAFTS / (session + '.md'))
-    rows = [(lambda: not turn, dict),
-            (lambda: not turn['collided'], lambda: block(fill(TEXT['stop_draft'], draft=draft))),
-            (lambda: True, dict)]
+    draft = DRAFTS / (session + '.md')
+    def late():
+        done = collide_draft(event, draft)['hookSpecificOutput']['additionalContext']
+        return {**block(TEXT['stop_late'] + done), 'systemMessage': TEXT['late_shown']}
+    rows = [(lambda: any([not turn, turn.get('collided')]), dict),
+            (lambda: mtime(draft) >= turn['time'], late),
+            (lambda: True, lambda: block(fill(TEXT['stop_draft'], draft=draft)))]
     return next(filter(lambda row: row[0](), rows))[1]()
 
 
@@ -773,9 +783,16 @@ def project_root(path, cwd):
     return next(found, pathlib.Path(cwd))
 
 
-def changed_plans(cwd, since, record):
-    # 這一句話之後 cwd 底下改過的每一份 PLAN：找得到的檔（最多看 walk_limit 個），加上撞過、之後又改過的（大資料夾也找得到）；同一份只算一次
-    walked = filter(is_plan, newer_files(cwd, since))
+def plans_in(folder):
+    # folder 底下的每一份 PLAN：最多看 walk_limit 個檔；private 才有的格（research、data、run：檔多，又不放 PLAN）不看
+    skip = {True: TEXT['private_cells'], False: ()}[pathlib.Path(folder).name == TEXT['private_dir']]
+    return list(filter(is_plan, itertools.islice(walk_files(folder, skip), TEXT['walk_limit'])))
+
+
+def changed_plans(cwd, since, record, plans):
+    # 這一句話之後 cwd 底下改過的每一份 PLAN：plans 是找得到的，加上撞過、之後又改過的（大資料夾也找得到）；同一份只算一次。
+    # 修改時間跟 since 一樣的也算：作業系統記檔案時間是一格一格跳的（Linux 一格 4 毫秒），記下那句話之後馬上改的檔會落在同一格
+    walked = filter(lambda path: mtime(path) >= since, plans)
     saved = filter(lambda path: all([under(path, pathlib.Path(cwd)), mtime(path) >= since]), (value[0] for value in record.values()))
     named = {}
     [named.setdefault(key_of(path), path) for path in itertools.chain(walked, saved)]
@@ -815,13 +832,16 @@ def plan_first(event):
         targets = [folder.name for folder in files_in(public / TEXT['deploy_dir'])] + list(as_dict(read_object(product / TEXT['product_file']).get('deploy')))
         allowed = {3: lambda: parts[2] in TEXT['product_files']}.get(len(parts), lambda: (parts[2:3] + ('',))[0] in targets)()
         return all([bool(split), under(target, public), len(parts) >= 3, parts[0] == TEXT['products_dir'], not pathlib.Path(target).exists(), not allowed])
-    def checked():
-        plans = sorted(filter(is_plan, itertools.islice(walk_files(private), TEXT['walk_limit'])))
-        record = plan_record(session)
-        held = any(under(value[0], private) for value in record.values())
-        changed = changed_plans(private, turn['time'], record)
+    def searched():
+        # 手上沒有這個專案的 PLAN：到資料夾裡找
+        plans = sorted(plans_in(private))
+        changed = changed_plans(private, turn['time'], plan_record(session), plans)
         reason = fill(TEXT['plan_first_denied'], project={True: public.parent, False: public}[bool(split)].name, plans=bullets(plans, fill(TEXT['no_project_plans'], folder=private)))
-        return {True: dict, False: lambda: deny(reason)}[any([held, bool(changed)])]()
+        return {True: dict, False: lambda: deny(reason)}[bool(changed)]()
+    def checked():
+        # 讀過、寫過的就放行，不掃資料夾：每改一個檔都會走到這裡
+        held = any(under(value[0], private) for value in plan_record(session).values())
+        return {True: dict, False: searched}[held]()
     rows = [(not all([asked, inside]), dict),
             (secret, lambda: deny(fill(TEXT['plan_inside_denied'], place=private / relative))),
             (stray(), lambda: deny(fill(TEXT['product_cell_denied'], place=private / relative))),
