@@ -207,6 +207,13 @@ def git(folder, *words):
     return -1
 
 
+def carry(how, source, target):
+    # 抄一個檔（shutil.copyfile）或換過去（os.replace）
+    # <remarks>外部依賴缺陷：來源不在、目的地被別的程式開著時丟 OSError；沒抄到就從空的暫存區開始、沒換回去就下一次重新比過，版本照樣留得成</remarks>
+    with contextlib.suppress(OSError):
+        how(source, target)
+
+
 def write_lines(path, lines):
     # <remarks>外部依賴缺陷：寫不進去時丟 OSError；寫不進去的話，private 才有的格也會被留進版本，只是多佔空間</remarks>
     with contextlib.suppress(OSError):
@@ -582,7 +589,9 @@ def split_project(path):
 def keep_private(cwd):
     # 對話開在分兩格的專案裡（專案資料夾、public 或 private 裡都算）：把 private 現在的樣子留一版，有變才留。
     # 第一次先建 repo，並設成不留 private 才有的格（research、data、run：檔大、一直在變，或刪了本來就不該由 AI 做）。
-    # 使用者沒設定 git 的名字時留不了，改用 wei 的名字再留一次
+    # 使用者沒設定 git 的名字時留不了，改用 wei 的名字再留一次。
+    # 每一次用自己的一份暫存區（.git/wei-<行程編號>.index：從 .git/index 抄來，留完換回去），git 的鎖檔就只鎖在這一份上：
+    # hook 有時間上限，留到一半被停掉時鎖檔會留著；鎖在 .git/index 上的話，之後每一次都留不成。被停掉沒收走的那幾份，過了 keep_days 天清掉
     here = pathlib.Path(cwd)
     found = (split_project(here / TEXT['plan_file']) + split_project(here / TEXT['public_dir'] / TEXT['plan_file']))[:1]
     def keep(private):
@@ -590,10 +599,18 @@ def keep_private(cwd):
             git(private, 'init', '-q')
             write_lines(private / '.git' / 'info' / 'exclude', ['/' + cell + '/' for cell in TEXT['private_cells']])
         {True: start, False: dict}[not (private / '.git').exists()]()
+        mine = private / '.git' / TEXT['private_index'].format(os.getpid())
+        limit = time.time() - RUN['keep_days'] * 86400
+        [drop(old) for old in filter(lambda old: mtime(old) < limit, (private / '.git').glob(TEXT['private_index'].format('*') + '*'))]
+        carry(shutil.copyfile, private / '.git' / 'index', mine)
+        os.environ['GIT_INDEX_FILE'] = str(mine)
         git(private, 'add', '-A')
         changed = git(private, 'diff', '--cached', '--quiet') == 1
         done = {True: lambda: git(private, 'commit', '-q', '-m', 'wei') == 0, False: lambda: True}[changed]()
         {True: dict, False: lambda: git(private, '-c', 'user.name=wei', '-c', 'user.email=wei@localhost', 'commit', '-q', '-m', 'wei')}[done]()
+        os.environ.pop('GIT_INDEX_FILE')
+        carry(os.replace, mine, private / '.git' / 'index')
+        drop(mine)
     [keep(private) for public, private in filter(lambda sides: sides[1].is_dir(), found)]
 
 

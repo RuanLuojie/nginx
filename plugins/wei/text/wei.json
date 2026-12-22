@@ -3,6 +3,7 @@
   "public_dir": "public",
   "private_dir": "private",
   "private_cells": ["research", "data", "run"],
+  "private_index": "wei-{}.index",
   "products_dir": "products",
   "deploy_dir": "deploy",
   "product_file": "product.json",

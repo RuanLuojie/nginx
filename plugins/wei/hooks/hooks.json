@@ -63,7 +63,7 @@
               "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
               "0"
             ],
-            "timeout": 5
+            "timeout": 60
           },
           {
             "type": "command",
@@ -112,7 +112,7 @@
               "-B",
               "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
             ],
-            "timeout": 5
+            "timeout": 60
           }
         ]
       }

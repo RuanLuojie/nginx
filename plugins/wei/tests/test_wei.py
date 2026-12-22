@@ -610,6 +610,35 @@ class PrivateHistory(unittest.TestCase):
         # 沒有使用者打的字：不算他送出新的一句話
         self.assertFalse((DATA / 'turns' / 'H2.json').exists())
 
+    @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
+    def test_a_history_stopped_halfway_does_not_block_the_next_one(self):
+        # 留到一半被停掉（例：hook 的時間上限到了）會留下 git 的鎖檔：下一則訊息照樣留得成
+        self.send('UserPromptSubmit', self.project)
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        store = self.private / '.git'
+        (store / 'index.lock').write_bytes(b'')
+        (store / TEXT['private_index'].format(4321)).write_bytes(b'')
+        (store / (TEXT['private_index'].format(4321) + '.lock')).write_bytes(b'')
+        stale = store / (TEXT['private_index'].format(1234) + '.lock')
+        stale.write_bytes(b'')
+        os.utime(stale, (0, 0))
+        self.drawing.write_text('改成五個視窗', encoding='utf-8')
+        self.send('UserPromptSubmit', self.project)
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '2')
+        self.assertEqual(self.git('show', 'HEAD:products/Shop/blueprint/install.md'), '改成五個視窗')
+        # 自己那一份用完就收走；被停掉沒收走的，放了很久的清掉，剛留下的不動（可能還有人在用）
+        left = sorted(path.name for path in store.glob(TEXT['private_index'].format('*') + '*'))
+        self.assertEqual(left, [TEXT['private_index'].format(4321), TEXT['private_index'].format(4321) + '.lock'])
+        # 留完之後 private 自己的暫存區跟留下的那一版一樣，使用者自己下 git 指令看到的是乾淨的
+        (store / 'index.lock').unlink()
+        self.assertEqual(self.git('status', '--porcelain'), '')
+
+    def test_the_hooks_that_keep_history_get_time_to_finish(self):
+        # 留版在送出一句話的第一個 hook 和關對話的 hook 裡做；資料夾大、電腦忙的時候要留得完，時間上限給到一分鐘
+        hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
+        self.assertEqual(hooks['UserPromptSubmit'][0]['hooks'][0]['timeout'], 60)
+        self.assertEqual(hooks['SessionEnd'][0]['hooks'][0]['timeout'], 60)
+
     def test_nothing_is_made_elsewhere(self):
         # 還沒分兩格的專案、放很多專案的資料夾：不建任何 repo；沒裝 git 也不出錯
         old = WORK / 'history-old'
