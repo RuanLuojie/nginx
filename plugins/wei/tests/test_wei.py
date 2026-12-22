@@ -4,6 +4,7 @@ import ast, atexit, json, os, pathlib, re, shutil, subprocess, sys, tempfile, ti
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOOK = ROOT / 'hooks' / 'wei.py'
 TEXT = json.loads((ROOT / 'text' / 'wei.json').read_text(encoding='utf-8'))
+RUN = json.loads((ROOT / 'text' / 'running.json').read_text(encoding='utf-8'))
 WORK = pathlib.Path(tempfile.mkdtemp(prefix='wei-test-'))
 def wipe(folder):
     # 整個資料夾刪掉；git 的檔在 Windows 是唯讀的，先改成可寫再刪，不然會留下刪一半的版本庫
@@ -137,6 +138,11 @@ TS = '2999-01-01T00:00:00'
 
 def say(session, prompt):
     return run({'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'prompt': prompt})
+
+
+def ask(key):
+    # 請 Claude 告訴使用者的那一段，指定那一句裡要有哪幾個字
+    return RUN['tell_ask'].replace('{{word}}', RUN['tell_words'][key])
 
 
 def load_hook():
@@ -302,7 +308,7 @@ class Collide(unittest.TestCase):
         self.assertEqual(hook['heard'](event, '')[0], ['換了一份'])
 
     def test_a_check_that_was_stopped_is_told(self):
-        # hook 做到一半被停掉（例：超過時間上限）：這一輪結束時顯示給使用者是哪一種檢查，下一則訊息也交給 Claude；一次只講一次，做完的、還在做的不講
+        # hook 做到一半被停掉（例：超過時間上限）：下一則訊息交給 Claude 是哪一種檢查，由它在回覆裡告訴使用者；一次只講一次，做完的、還在做的不講
         folder = DATA / TEXT['undone_dir']
         folder.mkdir(parents=True, exist_ok=True)
         ended = subprocess.Popen([sys.executable, '-c', ''])
@@ -316,11 +322,19 @@ class Collide(unittest.TestCase):
         mark(2, TEXT['undone_done'], '')
         os.utime(folder / 'C43.2-1', (0, 0))
         mark(3, TEXT['undone_names']['Stop'], os.getpid())
-        self.assertEqual(told('Stop'), {'systemMessage': TEXT['undone'].replace('{{names}}', guard)})
-        self.assertEqual(told('Stop'), {})
-        mark(4, guard, ended.pid)
-        self.assertEqual(context(told('UserPromptSubmit')), TEXT['undone'].replace('{{names}}', guard) + TEXT['trouble_ask'])
+        said = told('UserPromptSubmit')
+        self.assertEqual(context(said), TEXT['undone'].replace('{{names}}', guard) + ask('undone'))
+        self.assertEqual(list(said), ['hookSpecificOutput'])
+        self.assertEqual(told('UserPromptSubmit'), {})
         self.assertEqual([path.name for path in folder.glob('C43.*')], ['C43.3-1'])
+        # 回覆要結束時沒講到：擋下，交回要講的事；講了就放行，之後的回覆不再管
+        def reply(text, **extra):
+            return run({'hook_event_name': 'Stop', 'session_id': 'C43', 'cwd': str(self.project), 'last_assistant_message': text, **extra})
+        left = {'decision': 'block', 'reason': RUN['tell_left'] + context(said) + '\n'}
+        self.assertEqual(reply('加好了。'), left)
+        self.assertEqual(reply('加好了。', stop_hook_active=True), left)
+        self.assertEqual(reply('加好了。有一項檢查沒做完，已經補查，你不用做什麼。'), {})
+        self.assertEqual(reply('再加一行。'), {})
         # 每一種會擋、會交東西的事件都有名字；正常跑完的不留紀錄
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
         self.assertEqual(set(TEXT['undone_names']), set(hooks) - {'SessionEnd'})
@@ -666,7 +680,7 @@ class PrivateHistory(unittest.TestCase):
 
     def send(self, event, cwd, prompt='改用正規精靈', planted=(), **env):
         # 送出一句話時管 private 的是另外一個 hook（參數 private）；這台電腦沒設定 git 的名字也要留得下
-        mode = {'UserPromptSubmit': ['private'], 'Stop': ['private']}.get(event, [])
+        mode = {'UserPromptSubmit': ['private']}.get(event, [])
         answer = run({'hook_event_name': event, 'session_id': 'H1', 'cwd': str(cwd), 'prompt': prompt}, *mode, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', **env)
         self.settle(planted)
         return answer
@@ -757,19 +771,21 @@ class PrivateHistory(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
     def test_a_history_that_could_not_be_kept_is_told_on_the_next_message(self):
-        # 留不成（這裡是沒裝 git）：下一則訊息顯示給使用者、也交給 Claude，講是哪個資料夾；之後留成了就不再講
+        # 留不成（這裡是沒裝 git）：下一則訊息交給 Claude 是哪個資料夾，由它在回覆裡告訴使用者；一直留不成也只在這段對話講一次
         self.assertEqual(self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN)), {})
         told = self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN))
-        self.assertIn(str(self.private), told['systemMessage'])
-        self.assertEqual(context(told), told['systemMessage'] + TEXT['trouble_ask'])
+        self.assertEqual(context(told), TEXT['unkept'].replace('{{folders}}', str(self.private)) + ask('unkept'))
+        self.assertEqual(list(told), ['hookSpecificOutput'])
         self.assertFalse((self.private / '.git').exists())
-        # 不用等下一則訊息：這一輪回覆結束時就顯示給使用者（不擋回覆），講過了不再講
-        self.assertEqual(self.send('Stop', self.project), {'systemMessage': told['systemMessage']})
-        self.assertEqual(self.send('Stop', self.project), {})
+        self.assertEqual(self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN)), {})
         # git 回來了：留成一版，沒有要講的
         self.assertEqual(self.send('UserPromptSubmit', self.project), {})
         self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
-        self.assertEqual(self.send('UserPromptSubmit', self.project), {})
+        self.assertEqual(list(self.UNKEPT.glob('*')), [])
+        # 留成之後又留不成：是另一次，再講
+        self.drawing.write_text('改成五個視窗', encoding='utf-8')
+        self.assertEqual(self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN)), {})
+        self.assertIn(str(self.private), context(self.send('UserPromptSubmit', self.project)))
 
     @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
     def test_a_history_whose_keeper_vanished_is_told(self):
@@ -781,7 +797,7 @@ class PrivateHistory(unittest.TestCase):
                 '紀錄寫不完整': ([], 3600)}
         for label, (lines, age) in gone.items():
             mark = self.plant(label, lines, age)
-            self.assertIn(str(self.private), self.send('UserPromptSubmit', self.project).get('systemMessage', ''), label)
+            self.assertIn(str(self.private), context(self.send('UserPromptSubmit', self.project)), label)
             self.assertFalse(mark.exists(), label)
             self.assertEqual(self.send('UserPromptSubmit', self.project), {}, label)
         # 還在留的（那一支還在跑、或剛請它留還在開）不算沒留成，紀錄留著
@@ -799,7 +815,7 @@ class PrivateHistory(unittest.TestCase):
             subprocess.run([sys.executable, '-B', str(HOOK), 'keep', str(self.private), str(mark)], check=True,
                            env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(DATA), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'})
         self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
-        self.assertEqual(self.send('Stop', self.project), {})
+        self.assertEqual(self.send('UserPromptSubmit', self.project), {})
         self.assertFalse(mark.exists())
 
     @unittest.skipUnless(os.name == 'nt' and shutil.which('git'), '只有 Windows 的 git 會停下來問')
@@ -810,9 +826,8 @@ class PrivateHistory(unittest.TestCase):
         self.drawing.write_text('改成五個視窗', encoding='utf-8')
         with open(branch, encoding='utf-8'):
             self.send('UserPromptSubmit', self.project)
-        self.assertIn(str(self.private), self.send('Stop', self.project).get('systemMessage', ''))
-        # 檔放開之後，下一則訊息就留成
-        self.assertEqual(self.send('UserPromptSubmit', self.project), {})
+        # 檔放開之後，下一則訊息就留成；之前那一次沒留成照樣講
+        self.assertIn(str(self.private), context(self.send('UserPromptSubmit', self.project)))
         self.assertEqual(self.git('show', 'HEAD:products/Shop/blueprint/install.md'), '改成五個視窗')
 
     @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
@@ -1059,9 +1074,13 @@ class Siblings(unittest.TestCase):
     def test_tells_once_when_a_sibling_did_not_start(self):
         self.send('SessionStart')
         first = self.send('UserPromptSubmit')
-        self.assertIn('ssot', first['systemMessage'])
-        self.assertEqual(context(first), first['systemMessage'])
-        self.assertNotIn('{{', first['systemMessage'])
+        self.assertIn('ssot', context(first))
+        self.assertNotIn('{{', context(first))
+        # 不用再撞稿的時候（這裡是沒記到這一句話）才看講了沒
+        (self.data / 'turns' / 'A.json').unlink()
+        self.assertEqual(self.send('Stop', last_assistant_message='好了'), {'decision': 'block', 'reason': RUN['tell_left'] + context(first) + '\n'})
+        self.assertEqual(self.send('Stop', last_assistant_message='ssot 沒有啟動，重開一段對話就好'), {})
+        self.assertEqual(list(first), ['hookSpecificOutput'])
         self.assertEqual(self.send('UserPromptSubmit'), {})
 
     def test_quiet_when_the_sibling_started(self):
@@ -1111,7 +1130,7 @@ class Siblings(unittest.TestCase):
         first = [self.send('UserPromptSubmit', str(part)) for part in range(PARTS)]
         self.assertEqual([context(output) for output in first], [text.replace(str(self.data / 'drafts' / 'S.md'), str(self.data / 'drafts' / 'A.md')) for text in expected])
         self.assertEqual([output.get('hookSpecificOutput', {'hookEventName': 'UserPromptSubmit'})['hookEventName'] for output in first], ['UserPromptSubmit'] * PARTS)
-        self.assertEqual(['systemMessage' in output for output in first], [False] * PARTS)
+        self.assertFalse(any('設定裡是開著的' in context(output) for output in first))
         self.assertEqual(json.loads((self.data / 'turns' / 'A.json').read_text(encoding='utf-8'))['prompt'], '你好')
         version = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))['version']
         self.assertEqual([(self.data / 'running' / name).read_text(encoding='utf-8') for name in ('A', 'A.1', 'A.2', 'A.3')], [version] * PARTS)
@@ -1120,7 +1139,7 @@ class Siblings(unittest.TestCase):
         # 交完規則之後的那一句話才看：一起載入的外掛記好了就不說；真的沒啟動的只說一次，而且只有第 0 份的 hook 說
         [self.send('UserPromptSubmit', str(part)) for part in range(PARTS)]
         second = [self.send('UserPromptSubmit', str(part)) for part in range(PARTS)]
-        self.assertIn('ssot', second[0]['systemMessage'])
+        self.assertIn('ssot', context(second[0]))
         self.assertEqual(second[1:], [{}] * (PARTS - 1))
         self.assertEqual([self.send('UserPromptSubmit', str(part)) for part in range(PARTS)], [{}] * PARTS)
         mark = self.plugins / 'data' / 'ssot-nginx' / 'running' / 'B'

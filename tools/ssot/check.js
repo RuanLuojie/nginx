@@ -40,12 +40,17 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ssot-work-'));
 fs.mkdirSync(path.join(data, 'kb'), { recursive: true });
 fs.writeFileSync(path.join(data, 'old.db'), '舊版的資料');
 fs.writeFileSync(path.join(data, 'kb', 'knowledge.json'), JSON.stringify({ next: 2, items: [{ id: 1, project: "shop", name: '每日備份', purpose: '資料庫壞掉時還原得回來', lines: ['時間：每天凌晨三點', '保留：最近 7 份'], created: 'c', updated: 'u', vector: null }] }));
+// 這段對話有一件還沒告訴使用者的事：結束回覆時要擋下來
+const tell = path.join(data, 'kb', JSON.parse(fs.readFileSync(path.join(plugin, 'text', 'running.json'), 'utf8')).tell_dir);
+fs.mkdirSync(tell, { recursive: true });
+fs.writeFileSync(path.join(tell, 'check.undone'), '有檢查沒跑完');
 const environment = { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_DATA: data };
 const samples = {
   SessionStart: { source: 'startup' },
   UserPromptSubmit: { prompt: '每日備份要在每天凌晨三點做嗎' },
   PreToolUse: { tool_name: 'Read', tool_input: { file_path: path.join(work, 'backup.sh') } },
   PreCompact: { trigger: 'auto', transcript_path: path.join(work, 'missing.jsonl') },
+  Stop: { last_assistant_message: '改好了', stop_hook_active: false },
   SessionEnd: { reason: 'other', transcript_path: path.join(work, 'missing.jsonl') },
 };
 const outputs = {};
@@ -61,6 +66,7 @@ for (const event of Object.keys(hooks)) {
 }
 const given = ((outputs.PreToolUse || {}).hookSpecificOutput || {}).additionalContext || '';
 if (!given.includes('#1（shop）每日備份')) fail('PreToolUse', `沒有交出相關的知識：${given}`);
+if ((outputs.Stop || {}).decision !== 'block' || !outputs.Stop.reason.includes('有檢查沒跑完')) fail('Stop', '有事沒告訴使用者，卻沒有擋下來');
 if (fs.existsSync(path.join(data, 'old.db'))) fail('SessionStart', '沒有刪掉舊版的資料');
 
 // 查某一條：照 .mcp.json 啟動，初始化、列工具、用編號查

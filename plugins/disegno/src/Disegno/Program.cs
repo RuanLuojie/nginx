@@ -69,6 +69,7 @@ internal sealed class Hook
             ["UserPromptSubmit"] = Sentence,
             ["PreToolUse"] = Guard,
             ["PostToolUse"] = AfterTool,
+            ["Stop"] = payload => Owed.Settle(SessionName(payload), payload),
             ["SessionEnd"] = SessionEnd,
         };
     }
@@ -81,7 +82,9 @@ internal sealed class Hook
             () => Undone.Watch(SessionName(payload), name, () => print(events.GetValueOrDefault(name, _ => new JsonObject())(payload))));
     }
 
-    Undone Undone => new(Path.Combine(data, Json.Text(run, "undone_dir")), run);
+    Undone Undone => new(Path.Combine(data, Json.Text(run, "undone_dir")), run, Owed);
+
+    Owed Owed => new(Path.Combine(data, Json.Text(run, "tell_dir")), run);
 
     // ---- 位置 ----
 
@@ -171,6 +174,7 @@ internal sealed class Hook
         foreach (var old in Entries(Running).Concat(Entries(Checked)).Where(path => Changed(path) < limit))
             Edge.Guard(() => File.Delete(old));
         Undone.Sweep(limit);
+        Owed.Sweep(limit);
         var mark = GivenMark(payload);
         Edge.Guard(() =>
         {
@@ -210,19 +214,14 @@ internal sealed class Hook
         return siblings[false].Where(_ => speaks).ToList();
     }
 
-    /// <summary>一段對話只看一次，在 disegno 自己交完指路之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，直接顯示給使用者，也交給 Claude</summary>
+    /// <summary>一段對話只看一次，在 disegno 自己交完指路之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，交給 Claude，由它在回覆裡告訴使用者</summary>
     JsonObject WarnSilent(JsonObject payload)
     {
         var seen = Path.Combine(Checked, SessionName(payload));
         var names = Rule.Pick(File.Exists(seen), () => [], () => Silent(payload));
         Touch(seen);
         var message = Json.Text(run, "silent").Replace("{{names}}", string.Join("、", names));
-        return Rule.Pick(names.Count > 0, () =>
-        {
-            var told = Told("UserPromptSubmit", message);
-            told["systemMessage"] = message;
-            return told;
-        }, () => new JsonObject());
+        return Rule.Pick(names.Count > 0, () => Told("UserPromptSubmit", Owed.Owe(SessionName(payload), "silent", message)), () => new JsonObject());
     }
 
     // ---- 讀過的紀錄 ----
@@ -340,6 +339,7 @@ internal sealed class Hook
         Forget(SessionFolder(payload));
         UnmarkRunning(payload);
         Undone.Forget(SessionName(payload));
+        Owed.Forget(SessionName(payload));
         return new JsonObject();
     }
 }

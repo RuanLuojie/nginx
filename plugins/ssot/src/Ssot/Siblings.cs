@@ -29,7 +29,10 @@ internal sealed class Siblings(Place place)
     public string Marks => Running;
 
     /// <summary>沒做完的檢查</summary>
-    public Undone Undone => new(Path.Combine(place.Kb, Json.Text(Settings, "undone_dir")), Settings);
+    public Undone Undone => new(Path.Combine(place.Kb, Json.Text(Settings, "undone_dir")), Settings, Owed);
+
+    /// <summary>要 Claude 告訴使用者的事</summary>
+    public Owed Owed => new(Path.Combine(place.Kb, Json.Text(Settings, "tell_dir")), Settings);
 
     /// <summary>這一版：外掛宣告檔寫的版本</summary>
     string Version => Json.Text(Read(Path.Combine(place.Plugin, ".claude-plugin", "plugin.json")), "version");
@@ -47,6 +50,7 @@ internal sealed class Siblings(Place place)
         foreach (var old in new[] { Running, Checked }.SelectMany(folder => Edge.Guard(() => Directory.GetFiles(folder), [])).Where(file => File.GetLastWriteTimeUtc(file) < limit))
             Edge.Guard(() => File.Delete(old));
         Undone.Sweep(limit);
+        Owed.Sweep(limit);
         var mark = Path.Combine(Running, Session.SafeName(id));
         Edge.Guard(() =>
         {
@@ -61,9 +65,10 @@ internal sealed class Siblings(Place place)
         foreach (var folder in new[] { Running, Checked })
             Edge.Guard(() => File.Delete(Path.Combine(folder, Session.SafeName(id))));
         Undone.Forget(Session.SafeName(id));
+        Owed.Forget(Session.SafeName(id));
     }
 
-    /// <summary>一段對話只看一次，在 ssot 自己記好之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，直接顯示給使用者，也交給 Claude；都有啟動是 null</summary>
+    /// <summary>一段對話只看一次，在 ssot 自己記好之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，交給 Claude，由它在回覆裡告訴使用者；都有啟動是 null</summary>
     public string? Warn(string id, string folder)
     {
         var seen = Path.Combine(Checked, Session.SafeName(id));
@@ -72,8 +77,7 @@ internal sealed class Siblings(Place place)
         var text = Json.Text(Settings, "silent").Replace("{{names}}", string.Join("、", names));
         return Rule.Pick<string?>(names.Count > 0, () => Json.Line(new JsonObject
         {
-            ["systemMessage"] = text,
-            ["hookSpecificOutput"] = new JsonObject { ["hookEventName"] = "UserPromptSubmit", ["additionalContext"] = text },
+            ["hookSpecificOutput"] = new JsonObject { ["hookEventName"] = "UserPromptSubmit", ["additionalContext"] = Owed.Owe(Session.SafeName(id), "silent", text) },
         }), () => null);
     }
 

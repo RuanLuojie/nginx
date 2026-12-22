@@ -4,11 +4,12 @@ namespace Ssot;
 
 /// <summary>
 /// 沒做完的檢查要講出來：hook 開始時放一個檔、做事時一直開著，做完刪掉；被停掉的（例：超過時間上限）檔還在、卻沒有程式開著，
-/// 下一句話就告訴使用者是哪一種檢查，也交給 Claude
+/// 下一句話就把是哪一種檢查交給 Claude，由它在回覆裡告訴使用者
 /// </summary>
 /// <param name="folder">放這些檔的資料夾</param>
 /// <param name="settings">text/running.json</param>
-internal sealed class Undone(string folder, JsonNode? settings)
+/// <param name="owed">要 Claude 告訴使用者的事</param>
+internal sealed class Undone(string folder, JsonNode? settings, Owed owed)
 {
     /// <summary>Windows 要寫「允許刪除」，檔開著時才刪得掉；Linux 只有「不分享」才是獨占的鎖</summary>
     static FileShare Share => new Dictionary<bool, FileShare> { [true] = FileShare.Delete, [false] = FileShare.None }[OperatingSystem.IsWindows()];
@@ -59,11 +60,10 @@ internal sealed class Undone(string folder, JsonNode? settings)
         return Rule.Pick(names.Count > 0, () =>
         {
             var given = Json.Text(Json.Field(answer, "hookSpecificOutput"), "additionalContext");
-            answer["systemMessage"] = Joined(Json.Text(answer, "systemMessage"), message);
             answer["hookSpecificOutput"] = new JsonObject
             {
                 ["hookEventName"] = "UserPromptSubmit",
-                ["additionalContext"] = Joined(given, message + Json.Text(settings, "undone_ask")),
+                ["additionalContext"] = Joined(given, owed.Owe(session, "undone", message)),
             };
             return answer;
         }, () => answer);

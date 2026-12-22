@@ -38,6 +38,7 @@ internal sealed class Hooks
             ["UserPromptSubmit"] = Said,
             ["PreToolUse"] = BeforeFile,
             ["PreCompact"] = Organize,
+            ["Stop"] = Replied,
             ["SessionEnd"] = End,
         };
     }
@@ -131,6 +132,13 @@ internal sealed class Hooks
         var warned = Rule.Pick(met, () => siblings.Warn(id, Json.Text(payload, "cwd")), () => null);
         var told = siblings.Undone.Tell(Session.SafeName(id), Rule.Or(Json.Parse(warned + "") as JsonObject, new JsonObject()));
         return Rule.Pick<string?>(told.Count > 0, () => Json.Line(told), () => null);
+    }
+
+    /// <summary>要結束回覆：該告訴使用者的事還沒講就擋下</summary>
+    string? Replied(JsonObject payload, string id)
+    {
+        var answer = new Siblings(place).Owed.Settle(Session.SafeName(id), payload);
+        return Rule.Pick<string?>(answer.Count > 0, () => Json.Line(answer), () => null);
     }
 
     /// <summary>

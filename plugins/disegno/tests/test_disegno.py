@@ -258,7 +258,7 @@ class Gate(unittest.TestCase):
 class Declarations(unittest.TestCase):
     def test_hooks_point_at_the_script(self):
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
-        self.assertEqual(set(hooks), {'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SessionEnd'})
+        self.assertEqual(set(hooks), {'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd'})
         for groups in hooks.values():
             for group in groups:
                 for hook in group['hooks']:
@@ -367,9 +367,9 @@ class Siblings(unittest.TestCase):
     def test_tells_once_when_a_sibling_did_not_start(self):
         self.send('SessionStart')
         first = self.send('UserPromptSubmit')
-        self.assertIn('wei', first['systemMessage'])
-        self.assertEqual(context(first), first['systemMessage'])
-        self.assertNotIn('{{', first['systemMessage'])
+        self.assertIn('wei', context(first))
+        self.assertNotIn('{{', context(first))
+        self.assertEqual(list(first), ['hookSpecificOutput'])
         self.assertEqual(self.send('UserPromptSubmit'), {})
 
     def test_quiet_when_the_sibling_started(self):
@@ -416,7 +416,7 @@ class Siblings(unittest.TestCase):
         self.assertIn(str(self.root / 'rules'), expected)
         version = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))['version']
         self.assertEqual((self.data / 'running' / 'A').read_text(encoding='utf-8'), version)
-        self.assertIn('wei', self.send('UserPromptSubmit')['systemMessage'])
+        self.assertIn('wei', context(self.send('UserPromptSubmit')))
         self.assertEqual(self.send('UserPromptSubmit'), {})
         # 一起載入的外掛記好了：下一句話不說
         mark = self.plugins / 'data' / 'wei-nginx' / 'running' / 'B'
@@ -439,7 +439,7 @@ class Siblings(unittest.TestCase):
         self.assertEqual(context(self.send('SessionStart', source='compact')), expected)
 
     def test_a_check_that_was_stopped_is_told(self):
-        # 檢查做到一半停掉：下一句話告訴使用者是哪一種，也交給 Claude，一次只講一次；還在做的不講、做完的不留紀錄
+        # 檢查做到一半停掉：下一句話交給 Claude 是哪一種，由它告訴使用者，一次只講一次；還在做的不講、做完的不留紀錄
         words = json.loads((ROOT / 'text' / 'running.json').read_text(encoding='utf-8'))
         guard = words['undone_names']['PreToolUse']
         marks = self.data / words['undone_dir']
@@ -465,10 +465,14 @@ class Siblings(unittest.TestCase):
         working.kill()
         working.wait()
         told = self.send('UserPromptSubmit')
-        self.assertEqual(told['systemMessage'], words['undone'].replace('{{names}}', guard))
-        self.assertEqual(context(told), told['systemMessage'] + words['undone_ask'])
+        self.assertEqual(context(told), words['undone'].replace('{{names}}', guard) + words['tell_ask'].replace('{{word}}', words['tell_words']['undone']))
+        self.assertEqual(list(told), ['hookSpecificOutput'])
         self.assertEqual(self.send('UserPromptSubmit'), {})
         self.assertEqual(list(marks.glob('*')), [])
+        # 回覆要結束時沒講到：擋下，交回要講的事；講了就放行，之後的回覆不再管
+        self.assertEqual(self.send('Stop', last_assistant_message='改好了'), {'decision': 'block', 'reason': words['tell_left'] + context(told)})
+        self.assertEqual(self.send('Stop', last_assistant_message='改好了。有一項檢查沒做完，已經補看'), {})
+        self.assertEqual(self.send('Stop', last_assistant_message='再改好了'), {})
 
     def test_leaves_nothing_after_removal(self):
         (self.root / '.orphaned_at').touch()

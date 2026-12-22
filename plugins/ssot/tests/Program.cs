@@ -459,7 +459,7 @@ internal static class Program
         var mark = Path.Combine(place.Data, "running", "s1");
         Check(File.Exists(mark), "記下有啟動");
         var told = Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"你好\"")) + "";
-        Check(JsonNode.Parse(told)!["systemMessage"]!.GetValue<string>().Contains("外掛 wei 在"), "告訴使用者 wei 沒啟動");
+        Check(JsonNode.Parse(told)!["hookSpecificOutput"]!["additionalContext"]!.GetValue<string>().Contains("外掛 wei 在"), "交給 Claude：wei 沒啟動");
         Same(null, Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"再一句\"")), "只說一次");
         Hooks(place).Handle(Event("SessionEnd"));
         Check(!File.Exists(mark), "對話關掉就拿掉紀錄");
@@ -493,9 +493,16 @@ internal static class Program
         File.WriteAllText(Path.Combine(marks, "s1.1-1"), name);
         var told = JsonNode.Parse(Say() + "")!;
         var message = words["undone"]!.GetValue<string>().Replace("{{names}}", name);
-        Same(message, told["systemMessage"]!.GetValue<string>(), "顯示給使用者");
-        Same(message + words["undone_ask"]!.GetValue<string>(), told["hookSpecificOutput"]!["additionalContext"]!.GetValue<string>(), "也交給 Claude");
+        Check(told["systemMessage"] == null, "只由 Claude 講，掛鉤不另外顯示");
+        var given = message + words["tell_ask"]!.GetValue<string>().Replace("{{word}}", words["tell_words"]!["undone"]!.GetValue<string>());
+        Same(given, told["hookSpecificOutput"]!["additionalContext"]!.GetValue<string>(), "交給 Claude");
         Same(null, Say(), "一次只講一次");
+        string? Reply(string text) => Hooks(place).Handle(Event("Stop", ",\"last_assistant_message\":\"" + text + "\""));
+        var held = JsonNode.Parse(Reply("改好了") + "")!;
+        Same("block", held["decision"]!.GetValue<string>(), "沒講到就擋下");
+        Same(words["tell_left"]!.GetValue<string>() + given, held["reason"]!.GetValue<string>(), "交回要講的事");
+        Same(null, Reply("改好了。有一項檢查沒做完，已經補查"), "講了就放行");
+        Same(null, Reply("再改好了"), "講過的不再管");
         File.WriteAllText(Path.Combine(marks, "s1.2-1"), name);
         Hooks(place).Handle(Event("SessionEnd"));
         Check(Directory.GetFiles(marks).Length == 0, "對話關掉就拿掉");

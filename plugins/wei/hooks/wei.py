@@ -30,6 +30,7 @@ CHECKED = DATA / RUN['checked']
 UNKEPT = DATA / TEXT['unkept_dir']
 # 每一個 hook 開始時放一份、做完拿掉：留著的就是沒做完的（例：超過時間上限被停掉）
 UNDONE = DATA / TEXT['undone_dir']
+TELL = DATA / RUN['tell_dir']
 # 每段對話的紀錄讀到哪裡、讀到的東西：下一次只讀新增的
 HEARD = DATA / TEXT['heard_dir']
 PLUGIN = HERE.parent
@@ -357,11 +358,30 @@ def given(event):
 def sweep_marks():
     # 沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉
     limit = time.time() - RUN['keep_days'] * 86400
-    [drop(path) for path in filter(lambda path: mtime(path) < limit, files_in(RUNNING) + files_in(CHECKED) + files_in(UNKEPT) + files_in(UNDONE) + files_in(HEARD))]
+    [drop(path) for path in filter(lambda path: mtime(path) < limit, files_in(RUNNING) + files_in(CHECKED) + files_in(UNKEPT) + files_in(UNDONE) + files_in(TELL) + files_in(HEARD))]
 
 
 def unmark_running(event):
-    [drop(path) for path in [CHECKED / session_name(event), RUNNING / session_name(event)] + list(RUNNING.glob(session_name(event) + '.*'))]
+    [drop(path) for path in [CHECKED / session_name(event), RUNNING / session_name(event)] + list(RUNNING.glob(session_name(event) + '.*')) + list(TELL.glob(session_name(event) + '.*'))]
+
+
+def owe(event, key, text):
+    # 使用者只有從回覆才知道的一件事：交給 Claude 的字，加上請它告訴使用者、那一句裡要有哪幾個字；記下這段對話還沒講，回覆結束時由 settle 看
+    # （掛鉤自己的訊息顯不顯示由 app 決定，回覆在哪個環境都看得到）
+    message = text + RUN['tell_ask'].replace('{{word}}', RUN['tell_words'][key])
+    note(TELL / '{}.{}'.format(session_name(event), key), [message])
+    return message
+
+
+def settle(event):
+    # 要結束回覆：該告訴使用者的事，回覆裡有那幾個字就算講了、拿掉紀錄；還沒講的擋下，叫 Claude 補上。Claude Code 沒交來回覆的字時看不出來，不擋
+    reply = str(event.get('last_assistant_message', ''))
+    def said(mark):
+        return any(['last_assistant_message' not in event, RUN['tell_words'].get(mark.suffix[1:], '') in reply])
+    owed = sorted(TELL.glob(session_name(event) + '.*'))
+    left = ''.join(map(read_text, itertools.filterfalse(said, owed)))
+    [drop(mark) for mark in filter(said, owed)]
+    return {True: lambda: block(RUN['tell_left'] + left), False: dict}[bool(left)]()
 
 
 def silent(event):
@@ -382,12 +402,11 @@ def silent(event):
 
 
 def warn_silent(event):
-    # 一段對話只看一次，在 wei 自己交完規則之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，直接顯示給使用者，也交給 Claude
+    # 一段對話只看一次，在 wei 自己交完規則之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，交給 Claude，由它在回覆裡告訴使用者
     checked = CHECKED / session_name(event)
     names = {True: list, False: lambda: silent(event)}[checked.exists()]()
     touch(checked)
-    text = RUN['silent'].replace('{{names}}', '、'.join(names))
-    return {True: {'systemMessage': text, 'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text}}, False: {}}[bool(names)]
+    return {True: lambda: told('UserPromptSubmit', owe(event, 'silent', RUN['silent'].replace('{{names}}', '、'.join(names)))), False: dict}[bool(names)]()
 
 
 # ---- 每種事件要給的東西 ----
@@ -661,14 +680,14 @@ def block(reason):
 def stopped(event):
     # 父 AI 要結束回覆：這一句話還沒撞過草稿就擋下，叫它先存草稿；撞過了就放行，照撞的結果改好的定稿不再撞第二次；
     # 沒記到使用者這一句話就不擋。這一句話的草稿存了、卻還在（處理好的會刪掉）：存好時那個 hook 沒做完（例：超過時間上限被停掉），
-    # 現在補做，擋下時交材料，不叫它重存；沒做完這件事由管 private 的那個 hook 講
+    # 現在補做，擋下時交材料，不叫它重存；沒做完這件事由管 private 的那個 hook 講。不用再撞的，看該告訴使用者的事講了沒
     session = str(event.get('session_id', ''))
     turn = load_turn(session)
     draft = DRAFTS / (session + '.md')
     def late():
         done = collide_draft(event, draft)['hookSpecificOutput']['additionalContext']
         return block(TEXT['stop_late'] + done)
-    rows = [(lambda: any([not turn, turn.get('collided')]), dict),
+    rows = [(lambda: any([not turn, turn.get('collided')]), lambda: settle(event)),
             (lambda: mtime(draft) >= turn['time'], late),
             (lambda: True, lambda: block(fill(TEXT['stop_draft'], draft=draft)))]
     return next(filter(lambda row: row[0](), rows))[1]()
@@ -726,7 +745,7 @@ def keeper():
     # 先離開那個資料夾再寫留完了：寫上之後使用者就能搬走、刪掉它
     os.chdir(HERE)
     note(mark, [TEXT[{True: 'unkept_kept', False: 'unkept_failed'}[kept]], str(private)])
-    {True: drop, False: str}[kept](mark)
+    [drop(done) for done in {True: lambda: [mark] + told_marks(private, '*'), False: list}[kept]()]
 
 
 def privates(cwd):
@@ -739,6 +758,18 @@ def privates(cwd):
 def unkept_marks(private):
     # 這個 private 每一次請背景留版的紀錄：一次一個檔，留成了那一支會拿掉
     return list(UNKEPT.glob(short_hash(key_of(private)) + '-*'))
+
+
+def told_marks(private, session):
+    # 這個 private 沒留成、已經在哪一段對話講過的紀錄（session 是 * 就是每一段）；留成了那一支會拿掉，之後又留不成才再講
+    return list(UNKEPT.glob(short_hash(key_of(private)) + TEXT['unkept_told'] + session))
+
+
+def first_told(event, private):
+    # 這段對話還沒講過這個 private 沒留成：記下講過了，交回 True；一直留不成的（例：沒裝 git）只講一次
+    fresh = not told_marks(private, session_name(event))
+    note(UNKEPT / (short_hash(key_of(private)) + TEXT['unkept_told'] + session_name(event)), [TEXT['unkept_failed'], str(private)])
+    return fresh
 
 
 def mark_lines(mark):
@@ -770,7 +801,7 @@ def start_keep(private):
 
 
 def take_unkept(private):
-    # 這個 private 有沒有沒留成的：不在留了的紀錄都拿掉，一次沒留成只講一次；還在留的不動
+    # 這個 private 有沒有沒留成的：不在留了的紀錄都拿掉；還在留的不動
     done = list(itertools.filterfalse(still_keeping, unkept_marks(private)))
     gone = list(filter(lost, done))
     [drop(mark) for mark in done]
@@ -808,23 +839,17 @@ def take_undone(event):
 
 
 def troubles(event, failed):
-    # 沒做成的事，講給使用者聽的字：哪個資料夾的版本紀錄沒留成、哪一種檢查沒做完；都沒有就是空的
+    # 沒做成的事，要 Claude 告訴使用者的字：哪個資料夾的版本紀錄沒留成、哪一種檢查沒做完；都沒有就是空的
     undone = take_undone(event)
-    rows = [(bool(failed), lambda: unkept_text(failed)), (bool(undone), lambda: fill(TEXT['undone'], names='、'.join(undone)))]
+    rows = [(bool(failed), lambda: owe(event, 'unkept', unkept_text(failed))), (bool(undone), lambda: owe(event, 'undone', fill(TEXT['undone'], names='、'.join(undone))))]
     return '\n'.join(text() for happened, text in filter(lambda row: row[0], rows))
 
 
 def private_arrived(event):
-    # 一則訊息送進對話（使用者打的、別的對話傳來的都算）：先看之前有沒有沒留成的，再請背景留一版；沒做成的事顯示給使用者，也交給 Claude
+    # 一則訊息送進對話（使用者打的、別的對話傳來的都算）：先看之前有沒有沒留成的，再請背景留一版；沒做成的事交給 Claude，由它在這次回覆裡告訴使用者
     failed = list(filter(lambda private: any([take_unkept(private), not start_keep(private)]), privates(str(event.get('cwd', '')))))
-    text = troubles(event, failed)
-    return {True: {'systemMessage': text, 'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text + TEXT['trouble_ask']}}, False: {}}[bool(text)]
-
-
-def private_replied(event):
-    # 一輪回覆結束：這一輪已經知道沒做成的事，當下就顯示給使用者，不等下一則訊息；還在做的等它，下一則訊息再看
-    text = troubles(event, list(filter(take_unkept, privates(str(event.get('cwd', ''))))))
-    return {True: {'systemMessage': text}, False: {}}[bool(text)]
+    text = troubles(event, list(filter(lambda private: first_told(event, private), failed)))
+    return {True: told('UserPromptSubmit', text), False: {}}[bool(text)]
 
 
 def project_root(path, cwd):
@@ -1000,7 +1025,7 @@ def after_tool(event):
 
 
 # 判斷：哪一種事件 → 哪一個處理。表上沒有的一律什麼都不給；用 private 跑的那個 hook 只管 private 的版本紀錄
-PRIVATE_EVENTS = {'UserPromptSubmit': private_arrived, 'Stop': private_replied}
+PRIVATE_EVENTS = {'UserPromptSubmit': private_arrived}
 EVENTS = {
     'SessionStart': give,
     'UserPromptSubmit': sentence,
