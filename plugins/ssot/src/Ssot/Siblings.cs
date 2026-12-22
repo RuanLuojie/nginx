@@ -28,16 +28,27 @@ internal sealed class Siblings(Place place)
     /// <summary>記「有啟動」的資料夾；清舊版的資料時留著</summary>
     public string Marks => Running;
 
+    /// <summary>這一版：外掛宣告檔寫的版本</summary>
+    string Version => Json.Text(Read(Path.Combine(place.Plugin, ".claude-plugin", "plugin.json")), "version");
+
+    /// <summary>這段對話碰過這一版沒：紀錄裡寫的是這一版</summary>
+    public bool Met(string id) => Edge.Guard<string?>(() => File.ReadAllText(Path.Combine(Running, Session.SafeName(id))), null) == Version;
+
     /// <summary>Claude Code 記的、裝著的外掛裡有沒有這一個</summary>
     public bool Installed() => Json.Pairs(Places).Any(pair => pair.Key == own.Split('-')[0] + "@" + Market);
 
-    /// <summary>記下這段對話有啟動；沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉</summary>
+    /// <summary>記下這段對話碰過這一版，別的外掛看這個檔在不在，就知道 ssot 在這段對話有沒有啟動；沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉</summary>
     public void Mark(string id)
     {
         var limit = DateTime.UtcNow.AddDays(-Json.Number(Settings, "keep_days", 30));
         foreach (var old in new[] { Running, Checked }.SelectMany(folder => Edge.Guard(() => Directory.GetFiles(folder), [])).Where(file => File.GetLastWriteTimeUtc(file) < limit))
             Edge.Guard(() => File.Delete(old));
-        Touch(Path.Combine(Running, Session.SafeName(id)));
+        var mark = Path.Combine(Running, Session.SafeName(id));
+        Edge.Guard(() =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(mark)!);
+            File.WriteAllText(mark, Version);
+        });
     }
 
     /// <summary>對話關掉：拿掉紀錄</summary>
@@ -47,7 +58,7 @@ internal sealed class Siblings(Place place)
             Edge.Guard(() => File.Delete(Path.Combine(folder, Session.SafeName(id))));
     }
 
-    /// <summary>一段對話只在第一句話看一次（開對話的 hook 這時都跑完了）：有沒啟動的，直接顯示給使用者，也交給 Claude；都有啟動是 null</summary>
+    /// <summary>一段對話只看一次，在 ssot 自己記好之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，直接顯示給使用者，也交給 Claude；都有啟動是 null</summary>
     public string? Warn(string id, string folder)
     {
         var seen = Path.Combine(Checked, Session.SafeName(id));

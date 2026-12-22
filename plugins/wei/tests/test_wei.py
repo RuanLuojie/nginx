@@ -558,7 +558,7 @@ class PlanFirst(unittest.TestCase):
 
 
 class PrivateHistory(unittest.TestCase):
-    # private 不會推上去，由 wei 替它留版本紀錄：使用者每一句話開始前和關對話時留一版，裡面刪掉、改掉的救得回來
+    # private 不會推上去，由 wei 替它留版本紀錄：每一則訊息送進對話時和關對話時留一版，裡面刪掉、改掉的救得回來
     def setUp(self):
         self.project = WORK / 'history-project'
         wipe(self.project)
@@ -593,11 +593,29 @@ class PrivateHistory(unittest.TestCase):
         self.assertEqual(self.git('ls-tree', '-r', '--name-only', 'HEAD~1'), 'products/Shop/blueprint/install.md')
         self.assertEqual(self.git('remote'), '')
 
+    @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
+    def test_a_conversation_with_no_typed_words_still_gets_rules_and_history(self):
+        # 一整段對話都沒有使用者打的字，只有別的對話傳來的訊息（例：由另一段對話派工）：規則照樣交得到，private 照樣留版
+        relayed = '<cross-session-message from="local_1" from-name="派工">\n把首頁改成四個視窗\n</cross-session-message>'
+        def relay(part=0):
+            return run({'hook_event_name': 'UserPromptSubmit', 'session_id': 'H2', 'cwd': str(self.public), 'prompt': relayed}, str(part), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        given = [context(relay(part)) for part in range(PARTS)]
+        self.assertTrue(given[0].startswith('wei：'))
+        self.assertTrue(given[1].startswith(TEXT['part_head']))
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        self.drawing.write_text('改成五個視窗', encoding='utf-8')
+        self.assertEqual([relay(part) for part in range(PARTS)], [{}] * PARTS)
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '2')
+        self.assertEqual(self.git('show', 'HEAD~1:products/Shop/blueprint/install.md'), '自己畫的四個視窗')
+        # 沒有使用者打的字：不算他送出新的一句話
+        self.assertFalse((DATA / 'turns' / 'H2.json').exists())
+
     def test_nothing_is_made_elsewhere(self):
         # 還沒分兩格的專案、放很多專案的資料夾：不建任何 repo；沒裝 git 也不出錯
         old = WORK / 'history-old'
         wipe(old)
         (old / 'products').mkdir(parents=True)
+        self.send('SessionStart', old)
         self.assertEqual(self.send('UserPromptSubmit', old), {})
         self.assertEqual(self.send('UserPromptSubmit', WORK), {})
         self.assertFalse((old / '.git').exists())
@@ -711,8 +729,10 @@ class Declarations(unittest.TestCase):
         self.assertLessEqual(hooks['PostToolUse'][0]['hooks'][0]['timeout'], 60)
 
     def test_session_start_has_one_hook_per_part(self):
-        hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']['SessionStart'][0]['hooks']
-        self.assertEqual([hook['args'] for hook in hooks], [['-I', '-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py', str(part)] for part in range(PARTS)])
+        # 送出一句話也一樣：開著的對話換上新版時，規則是在這個事件交的
+        for name in ('SessionStart', 'UserPromptSubmit'):
+            hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks'][name][0]['hooks']
+            self.assertEqual([hook['args'] for hook in hooks], [['-I', '-B', '${CLAUDE_PLUGIN_ROOT}/hooks/wei.py', str(part)] for part in range(PARTS)], name)
 
     def test_plugin_json(self):
         plugin = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))
@@ -790,6 +810,7 @@ class Siblings(unittest.TestCase):
         shutil.copytree(ROOT / 'hooks', self.root / 'hooks')
         shutil.copytree(ROOT / 'text', self.root / 'text')
         shutil.copytree(ROOT / 'rules', self.root / 'rules')
+        shutil.copytree(ROOT / '.claude-plugin', self.root / '.claude-plugin')
         self.sibling = self.plugins / 'cache' / 'nginx' / 'ssot' / '1'
         (self.sibling / 'text').mkdir(parents=True)
         (self.sibling / 'text' / 'running.json').write_text('{"dir": "running"}', encoding='utf-8')
@@ -803,9 +824,9 @@ class Siblings(unittest.TestCase):
         places = {name + '@nginx': [{'installPath': str(self.plugins / 'cache' / 'nginx' / name / '1')}] for name in names}
         (self.plugins / 'installed_plugins.json').write_text(json.dumps({'version': 2, 'plugins': places}), encoding='utf-8')
 
-    def send(self, name, **extra):
+    def send(self, name, *part, **extra):
         env = {**os.environ, 'CLAUDE_PLUGIN_DATA': str(self.data), 'HOME': str(self.work), 'USERPROFILE': str(self.work)}
-        done = subprocess.run([sys.executable, '-B', str(self.root / 'hooks' / 'wei.py')], input=json.dumps({'hook_event_name': name, 'session_id': 'A', 'cwd': str(self.work), 'prompt': '你好', **extra}).encode(), capture_output=True, env=env)
+        done = subprocess.run([sys.executable, '-B', str(self.root / 'hooks' / 'wei.py'), *part], input=json.dumps({'hook_event_name': name, 'session_id': 'A', 'cwd': str(self.work), 'prompt': '你好', **extra}).encode(), capture_output=True, env=env)
         return json.loads(done.stdout.decode('utf-8'))
 
     def test_tells_once_when_a_sibling_did_not_start(self):
@@ -820,6 +841,7 @@ class Siblings(unittest.TestCase):
         mark = self.plugins / 'data' / 'ssot-nginx' / 'running' / 'A'
         mark.parent.mkdir(parents=True)
         mark.touch()
+        self.send('SessionStart')
         self.assertEqual(self.send('UserPromptSubmit'), {})
 
     def test_only_the_first_running_plugin_tells(self):
@@ -832,20 +854,69 @@ class Siblings(unittest.TestCase):
         mark = self.plugins / 'data' / 'disegno-nginx' / 'running' / 'A'
         mark.parent.mkdir(parents=True)
         mark.touch()
+        self.send('SessionStart')
         self.assertEqual(self.send('UserPromptSubmit') == {}, True)
 
     def test_quiet_when_disabled_or_too_old_to_mark(self):
         self.enable({'wei@nginx': True, 'ssot@nginx': False})
+        self.send('SessionStart')
         self.assertEqual(self.send('UserPromptSubmit'), {})
         self.enable({'wei@nginx': True, 'ssot@nginx': True})
         (self.sibling / 'text' / 'running.json').unlink()
+        self.send('SessionStart', session_id='B')
         self.assertEqual(self.send('UserPromptSubmit', session_id='B'), {})
 
     def test_mark_lasts_as_long_as_the_session(self):
-        self.send('SessionStart')
-        self.assertTrue((self.data / 'running' / 'A').exists())
+        [self.send('SessionStart', str(part)) for part in range(PARTS)]
+        self.assertEqual(sorted(path.name for path in (self.data / 'running').iterdir()), ['A', 'A.1', 'A.2', 'A.3'])
         self.send('SessionEnd')
-        self.assertFalse((self.data / 'running' / 'A').exists())
+        self.assertEqual(list((self.data / 'running').iterdir()), [])
+
+    def started(self):
+        # 開對話時每個 hook 交的那一份
+        return [context(self.send('SessionStart', str(part), session_id='S')) for part in range(PARTS)]
+
+    def test_gives_the_rules_on_the_first_sentence_when_loaded_into_an_open_conversation(self):
+        # 開著的對話換上這一版：沒有開對話的事件，第一個事件就是送出一句話；這一句話每個 hook 交自己那一份，跟開對話時交的一樣
+        # 這時不看別的外掛有沒有啟動（一起載入的外掛還在記），也照樣記下這一句話
+        expected = self.started()
+        self.assertTrue(expected[0].startswith('wei：'))
+        first = [self.send('UserPromptSubmit', str(part)) for part in range(PARTS)]
+        self.assertEqual([context(output) for output in first], [text.replace(str(self.data / 'drafts' / 'S.md'), str(self.data / 'drafts' / 'A.md')) for text in expected])
+        self.assertEqual([output.get('hookSpecificOutput', {'hookEventName': 'UserPromptSubmit'})['hookEventName'] for output in first], ['UserPromptSubmit'] * PARTS)
+        self.assertEqual(['systemMessage' in output for output in first], [False] * PARTS)
+        self.assertEqual(json.loads((self.data / 'turns' / 'A.json').read_text(encoding='utf-8'))['prompt'], '你好')
+        version = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))['version']
+        self.assertEqual([(self.data / 'running' / name).read_text(encoding='utf-8') for name in ('A', 'A.1', 'A.2', 'A.3')], [version] * PARTS)
+
+    def test_the_sentence_after_that_looks_at_the_siblings(self):
+        # 交完規則之後的那一句話才看：一起載入的外掛記好了就不說；真的沒啟動的只說一次，而且只有第 0 份的 hook 說
+        [self.send('UserPromptSubmit', str(part)) for part in range(PARTS)]
+        second = [self.send('UserPromptSubmit', str(part)) for part in range(PARTS)]
+        self.assertIn('ssot', second[0]['systemMessage'])
+        self.assertEqual(second[1:], [{}] * (PARTS - 1))
+        self.assertEqual([self.send('UserPromptSubmit', str(part)) for part in range(PARTS)], [{}] * PARTS)
+        mark = self.plugins / 'data' / 'ssot-nginx' / 'running' / 'B'
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        [self.send('UserPromptSubmit', str(part), session_id='B') for part in range(PARTS)]
+        self.assertEqual([self.send('UserPromptSubmit', str(part), session_id='B') for part in range(PARTS)], [{}] * PARTS)
+
+    def test_gives_the_rules_again_when_the_record_is_from_another_version(self):
+        # 紀錄是別的版本留下的（開著的對話又換了一版；0.9.0 記的是空的檔）：這一版的規則再交一次
+        for old in ('', '0.0.1'):
+            [self.send('SessionStart', str(part)) for part in range(PARTS)]
+            [(self.data / 'running' / name).write_text(old, encoding='utf-8') for name in ('A', 'A.1', 'A.2', 'A.3')]
+            given = [context(self.send('UserPromptSubmit', str(part))) for part in range(PARTS)]
+            self.assertTrue(given[0].startswith('wei：'), old)
+            self.assertTrue(given[1].startswith(TEXT['part_head']), old)
+            self.assertEqual([self.send('UserPromptSubmit', str(part)) for part in range(1, PARTS)], [{}] * (PARTS - 1))
+
+    def test_gives_the_rules_again_after_compaction_even_with_a_record(self):
+        # 對話被壓縮之後 Claude 手上沒有規則了：紀錄是這一版，開對話的事件還是每一份都交
+        expected = [context(self.send('SessionStart', str(part))) for part in range(PARTS)]
+        self.assertEqual([context(self.send('SessionStart', str(part), source='compact')) for part in range(PARTS)], expected)
+        self.assertTrue(all(expected[:3]))
 
     def test_leaves_nothing_after_removal(self):
         (self.root / '.orphaned_at').touch()

@@ -58,7 +58,8 @@ class Pointer(unittest.TestCase):
         self.assertEqual(run({'hook_event_name': 'SessionStart', 'source': 'compact'}), run({'hook_event_name': 'SessionStart', 'source': 'startup'}))
 
     def test_other_events_and_bad_input_are_quiet(self):
-        self.assertEqual(run({'hook_event_name': 'UserPromptSubmit', 'prompt': '做一個畫面'}), {})
+        run({'hook_event_name': 'SessionStart', 'session_id': 'quiet', 'source': 'startup'})
+        self.assertEqual(run({'hook_event_name': 'UserPromptSubmit', 'session_id': 'quiet', 'prompt': '做一個畫面'}), {})
         self.assertEqual(run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': 'a.cshtml'}}), {})
         self.assertEqual(run({'hook_event_name': 'PostToolUse', 'tool_name': 'Read'}), {})
         self.assertEqual(run('不是 JSON'), {})
@@ -338,6 +339,7 @@ class Siblings(unittest.TestCase):
         shutil.copytree(ROOT / 'bin', self.root / 'bin')
         shutil.copytree(ROOT / 'text', self.root / 'text')
         shutil.copytree(ROOT / 'rules', self.root / 'rules')
+        shutil.copytree(ROOT / '.claude-plugin', self.root / '.claude-plugin')
         self.sibling = self.plugins / 'cache' / 'nginx' / 'wei' / '1'
         (self.sibling / 'text').mkdir(parents=True)
         (self.sibling / 'text' / 'running.json').write_text('{"dir": "running"}', encoding='utf-8')
@@ -368,6 +370,7 @@ class Siblings(unittest.TestCase):
         mark = self.plugins / 'data' / 'wei-nginx' / 'running' / 'A'
         mark.parent.mkdir(parents=True)
         mark.touch()
+        self.send('SessionStart')
         self.assertEqual(self.send('UserPromptSubmit'), {})
 
     def test_only_the_first_running_plugin_tells(self):
@@ -380,13 +383,16 @@ class Siblings(unittest.TestCase):
         mark = self.plugins / 'data' / 'ssot-nginx' / 'running' / 'A'
         mark.parent.mkdir(parents=True)
         mark.touch()
+        self.send('SessionStart')
         self.assertEqual(self.send('UserPromptSubmit') == {}, False)
 
     def test_quiet_when_disabled_or_too_old_to_mark(self):
         self.enable({'disegno@nginx': True, 'wei@nginx': False})
+        self.send('SessionStart')
         self.assertEqual(self.send('UserPromptSubmit'), {})
         self.enable({'disegno@nginx': True, 'wei@nginx': True})
         (self.sibling / 'text' / 'running.json').unlink()
+        self.send('SessionStart', session_id='B')
         self.assertEqual(self.send('UserPromptSubmit', session_id='B'), {})
 
     def test_mark_lasts_as_long_as_the_session(self):
@@ -394,6 +400,37 @@ class Siblings(unittest.TestCase):
         self.assertTrue((self.data / 'running' / 'A').exists())
         self.send('SessionEnd')
         self.assertFalse((self.data / 'running' / 'A').exists())
+
+    def test_points_on_the_first_sentence_when_loaded_into_an_open_conversation(self):
+        # 開著的對話換上這一版：沒有開對話的事件，第一個事件就是送出一句話；這一句話交指路，跟開對話時交的一樣，
+        # 這時不看別的外掛有沒有啟動（一起載入的外掛還在記）；下一句話才看，真的沒啟動的只說一次
+        expected = context(self.send('SessionStart', session_id='S'))
+        first = self.send('UserPromptSubmit')
+        self.assertEqual(first, {'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': expected}})
+        self.assertIn(str(self.root / 'rules'), expected)
+        version = json.loads((ROOT / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))['version']
+        self.assertEqual((self.data / 'running' / 'A').read_text(encoding='utf-8'), version)
+        self.assertIn('wei', self.send('UserPromptSubmit')['systemMessage'])
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+        # 一起載入的外掛記好了：下一句話不說
+        mark = self.plugins / 'data' / 'wei-nginx' / 'running' / 'B'
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        self.assertEqual(context(self.send('UserPromptSubmit', session_id='B')), expected)
+        self.assertEqual(self.send('UserPromptSubmit', session_id='B'), {})
+
+    def test_points_again_when_the_record_is_from_another_version(self):
+        # 紀錄是別的版本留下的（開著的對話又換了一版；0.2.0 記的是空的檔）：這一版的指路再交一次
+        expected = context(self.send('SessionStart'))
+        for old in ('', '0.0.1'):
+            (self.data / 'running' / 'A').write_text(old, encoding='utf-8')
+            self.assertEqual(context(self.send('UserPromptSubmit')), expected, old)
+
+    def test_points_again_after_compaction_even_with_a_record(self):
+        # 對話壓縮後重開，Claude 手上沒有指路了：紀錄是這一版，開對話的事件還是交
+        expected = context(self.send('SessionStart'))
+        self.assertTrue(expected)
+        self.assertEqual(context(self.send('SessionStart', source='compact')), expected)
 
     def test_leaves_nothing_after_removal(self):
         (self.root / '.orphaned_at').touch()

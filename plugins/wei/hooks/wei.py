@@ -27,6 +27,7 @@ RUN = json.loads((HERE.parent / 'text' / 'running.json').read_text(encoding='utf
 RUNNING = DATA / RUN['dir']
 CHECKED = DATA / RUN['checked']
 PLUGIN = HERE.parent
+VERSION = json.loads((PLUGIN / '.claude-plugin' / 'plugin.json').read_text(encoding='utf-8'))['version']
 MARKET = DATA.name.partition('-')[2]
 CONFIG = DATA.parent.parent.parent
 WRITE_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
@@ -177,6 +178,13 @@ def touch(path):
         path.touch()
 
 
+def write_mark(path, text):
+    # <remarks>外部依賴缺陷：沒有權限、磁碟滿時丟 OSError；記不進去的話，下一句話再交一次規則</remarks>
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+
+
 def drop(path):
     # <remarks>外部依賴缺陷：刪不掉時丟 OSError；留著的紀錄過了 keep_days 天再清</remarks>
     with contextlib.suppress(OSError):
@@ -227,7 +235,7 @@ def clean_old():
     [shutil.rmtree(DATA / name, ignore_errors=True) for name in TEXT['old_dirs']]
 
 
-# ---- 有沒有啟動、有沒有被移除 ----
+# ---- 這段對話拿到這一版的規則沒、有沒有被移除 ----
 
 def session_name(event):
     # 拿來當檔名的對話編號
@@ -245,15 +253,24 @@ def removed():
     return all([(PLUGIN / '.orphaned_at').exists(), DATA.name.removesuffix('-' + MARKET) + '@' + MARKET not in installed()])
 
 
-def mark_running(event):
-    # 記下這段對話有啟動；沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉
+def given_mark(event):
+    # 這一份規則交給這段對話的紀錄，裡面寫交的是哪一版；第 0 份的檔名就是對話編號，別的外掛看這個檔在不在，就知道 wei 在這段對話有沒有啟動
+    return RUNNING / (session_name(event) + {0: ''}.get(PART, '.' + str(PART)))
+
+
+def given(event):
+    # 這段對話拿到這一版的這一份規則沒
+    return read_text(given_mark(event)) == VERSION
+
+
+def sweep_marks():
+    # 沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉
     limit = time.time() - RUN['keep_days'] * 86400
     [drop(path) for path in filter(lambda path: mtime(path) < limit, files_in(RUNNING) + files_in(CHECKED))]
-    touch(RUNNING / session_name(event))
 
 
 def unmark_running(event):
-    [drop(folder / session_name(event)) for folder in (RUNNING, CHECKED)]
+    [drop(path) for path in [CHECKED / session_name(event), RUNNING / session_name(event)] + list(RUNNING.glob(session_name(event) + '.*'))]
 
 
 def silent(event):
@@ -274,7 +291,7 @@ def silent(event):
 
 
 def warn_silent(event):
-    # 一段對話只在第一句話看一次（開對話的 hook 這時都跑完了）：有沒啟動的，直接顯示給使用者，也交給 Claude
+    # 一段對話只看一次，在 wei 自己交完規則之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，直接顯示給使用者，也交給 Claude
     checked = CHECKED / session_name(event)
     names = {True: list, False: lambda: silent(event)}[checked.exists()]()
     touch(checked)
@@ -669,20 +686,24 @@ def guard(event):
 PART = int((sys.argv[1:] + ['0'])[0])
 
 
-def session_start(event):
+def meet(event):
+    # 這段對話碰到這一版的 wei 時先做的事：清舊版留下的資料、清過期的紀錄、重新產生風格一覽頁；只由第 0 份的 hook 做一次
     clean_old()
     make_data()
-    # 只由第 0 份的 hook 記一次
-    {0: lambda: mark_running(event)}.get(PART, dict)()
-    # 一覽頁只由第 0 份的 hook 重新產生一次，其他幾份不重複做
-    {0: refresh_style_page}.get(PART, dict)()
+    sweep_marks()
+    refresh_style_page()
+
+
+def give(event):
+    # Claude 手上沒有這一版的規則時（開對話、對話被壓縮之後、開著的對話換上這一版）：每個 hook 交自己那一份，記下這一版交過了
+    {0: meet}.get(PART, nothing)(event)
     mine = (parts(rule_texts(), str(event.get('session_id', ''))) + [''] * (PART + 1))[PART]
-    return {True: lambda: told('SessionStart', mine), False: dict}[bool(mine)]()
+    write_mark(given_mark(event), VERSION)
+    return {True: lambda: told(event['hook_event_name'], mine), False: dict}[bool(mine)]()
 
 
 def typed_sentence(event):
-    # 使用者自己打了一句話：先把 private 留一版；記下是不是 `/wei:style`；記下這句話和時間，這一句話還沒撞過草稿
-    keep_private(str(event.get('cwd', '')))
+    # 使用者自己打了一句話：記下是不是 `/wei:style`；記下這句話和時間，這一句話還沒撞過草稿
     record_style_turn(event)
     session = str(event.get('session_id', ''))
     turn = dict(fresh_turn(), prompt=own_words(event.get('prompt', '')))
@@ -691,7 +712,7 @@ def typed_sentence(event):
     # 用 time.time() 比，剛改的檔可能被當成比這句話舊。寫不進去（修改時間是 0）就照原本的時間
     written = mtime(TURNS / (session + '.json'))
     save_turn(session, dict(turn, time={0.0: turn['time']}.get(written, written)))
-    return warn_silent(event)
+    return {}
 
 
 def session_end(event):
@@ -715,6 +736,19 @@ def prompt_sent(event):
     return {True: typed_sentence, False: nothing}[bool(own_words(event.get('prompt', '')))](event)
 
 
+def arrived(event):
+    # 一則訊息送進對話（使用者打的、別的對話傳來的都算）：先把 private 留一版，再看是不是使用者自己打的字
+    keep_private(str(event.get('cwd', '')))
+    return prompt_sent(event)
+
+
+def sentence(event):
+    # 送進來一則訊息：這段對話還沒拿到這一版的規則就先交；拿到了的，由第 0 份的 hook 看別的外掛有沒有啟動
+    held = given(event)
+    {0: arrived}.get(PART, nothing)(event)
+    return {True: {0: warn_silent}.get(PART, nothing), False: give}[held](event)
+
+
 def after_tool(event):
     # 工具做完：碰到風格資料夾就重新產生一覽頁；用 Write 寫好草稿、用 Write、Edit 存好 PLAN.md，就寫好那一份的材料，提醒父 AI 自己撞
     {True: refresh_style_page, False: dict}[touches_style(event)]()
@@ -727,8 +761,8 @@ def after_tool(event):
 
 # 判斷：哪一種事件 → 哪一個處理。表上沒有的一律什麼都不給
 EVENTS = {
-    'SessionStart': session_start,
-    'UserPromptSubmit': prompt_sent,
+    'SessionStart': give,
+    'UserPromptSubmit': sentence,
     'SessionEnd': session_end,
     'PreToolUse': guard,
     'PostToolUse': after_tool,

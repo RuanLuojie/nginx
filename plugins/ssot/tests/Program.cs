@@ -38,6 +38,7 @@ internal static class Program
             ("hook：同時好幾支一起跑不出錯", false, ManyAtOnce),
             ("hook：壓縮前、結束時在背景整理", false, OrganizeOnCompact),
             ("同市集的外掛沒啟動：第一句話告訴使用者一次", false, SilentSibling),
+            ("開著的對話換上這一版：第一句話做碰到時要做的事，下一句話才看別的外掛", false, LoadedIntoAnOpenConversation),
             ("hook：外掛移除後，還開著的對話不留東西", false, QuietAfterRemoval),
             ("查某一條：編號、名稱、找不到", false, McpTool),
             ("程式裡沒有 if、三元、switch、try、and／or", false, NoBranches),
@@ -440,6 +441,8 @@ internal static class Program
             Directory.CreateDirectory(Path.Combine(Root(name), "text"));
             File.Copy(Path.Combine(Plugin, "text", "running.json"), Path.Combine(Root(name), "text", "running.json"));
         }
+        Directory.CreateDirectory(Path.Combine(Root("ssot"), ".claude-plugin"));
+        File.Copy(Path.Combine(Plugin, ".claude-plugin", "plugin.json"), Path.Combine(Root("ssot"), ".claude-plugin", "plugin.json"));
         File.WriteAllText(Path.Combine(plugins, "..", "settings.json"), """{"enabledPlugins":{"ssot@nginx":true,"wei@nginx":true}}""");
         File.WriteAllText(Path.Combine(plugins, "installed_plugins.json"), new JsonObject
         {
@@ -462,11 +465,51 @@ internal static class Program
 
         Directory.CreateDirectory(Path.Combine(plugins, "data", "wei-nginx", "running"));
         File.WriteAllText(Path.Combine(plugins, "data", "wei-nginx", "running", "s1"), "");
+        Hooks(place).Handle(Event("SessionStart"));
         Same(null, Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"你好\"")), "有啟動就不說");
         File.Delete(Path.Combine(plugins, "data", "wei-nginx", "running", "s1"));
         File.Delete(Path.Combine(plugins, "cache", "nginx", "wei", "1", "text", "running.json"));
         Hooks(place).Handle(Event("SessionEnd"));
+        Hooks(place).Handle(Event("SessionStart"));
         Same(null, Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"你好\"")), "還不會記的舊版不說");
+    }
+
+    /// <summary>開著的對話換上這一版：沒有開對話的事件，第一個事件就是送出一句話</summary>
+    static void LoadedIntoAnOpenConversation()
+    {
+        var (place, plugins) = Installed();
+        var version = JsonNode.Parse(File.ReadAllText(Path.Combine(Plugin, ".claude-plugin", "plugin.json")))!["version"]!.GetValue<string>();
+        var mark = Path.Combine(place.Data, "running", "s1");
+        var wei = Path.Combine(plugins, "data", "wei-nginx", "running", "s1");
+        string? Say(string words) => Hooks(place).Handle(Event("UserPromptSubmit", $",\"prompt\":\"{words}\""));
+
+        // 舊版留下的資料：第一次碰到這一版就清掉，跟開對話時一樣
+        Directory.CreateDirectory(place.Data);
+        File.WriteAllText(Path.Combine(place.Data, "knowledge.db"), "舊版的");
+        Same(null, Say("第一句"), "第一句話不說別的外掛沒啟動（一起載入的外掛還在記）");
+        Same(version, File.ReadAllText(mark), "第一句話記下碰過這一版");
+        Check(!File.Exists(Path.Combine(place.Data, "knowledge.db")), "第一句話清掉舊版留下的資料");
+        Same("第一句", Session.Read(place, "s1").Prompt, "第一句話照樣記下來");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(wei)!);
+        File.WriteAllText(wei, "");
+        Same(null, Say("第二句"), "一起載入的外掛記好了：不說");
+        Hooks(place).Handle(Event("SessionEnd"));
+
+        File.Delete(wei);
+        Same(null, Say("第一句"), "真的沒啟動的：第一句話也不說");
+        Check((Say("第二句") + "").Contains("外掛 wei 在"), "真的沒啟動的：下一句話說");
+        Same(null, Say("第三句"), "只說一次");
+
+        // 紀錄是別的版本留下的（0.8.0 記的是空的檔）：當成還沒碰過這一版
+        foreach (var old in new[] { "", "0.0.1" })
+        {
+            File.WriteAllText(mark, old);
+            File.WriteAllText(Path.Combine(place.Data, "knowledge.db"), "舊版的");
+            Same(null, Say("換版後的第一句"), "換了版本的第一句話不說");
+            Same(version, File.ReadAllText(mark), "換了版本的第一句話重新記");
+            Check(!File.Exists(Path.Combine(place.Data, "knowledge.db")), "換了版本的第一句話清掉舊版留下的資料");
+        }
     }
 
     static void QuietAfterRemoval()

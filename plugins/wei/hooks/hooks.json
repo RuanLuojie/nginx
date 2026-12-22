@@ -1,5 +1,5 @@
 {
-  "description": "wei：開對話時把風格範例資料夾的位置和 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份）；使用者送出一句話時記下這句話；Claude 用 Write 寫好草稿、存好 PLAN.md 時，程式寫好材料，提醒 Claude 自己撞（不開子 AI）；這句話還沒撞過就要結束回覆時，擋下要它先寫草稿；這段對話還沒讀過、寫過那個專案的 PLAN 就不讓它改檔；分成 public、private 兩格的專案，機密那邊的東西不讓它寫進 public；只有使用者打 /wei:style 時才放行寫入、刪除風格資料夾，碰到風格資料夾後重新產生一覽頁",
+  "description": "wei：開對話時把風格範例資料夾的位置和 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份）；使用者送出一句話時記下這句話，這段對話還沒拿到這一版的規則（開著的對話換上新版）就在這時交；Claude 用 Write 寫好草稿、存好 PLAN.md 時，程式寫好材料，提醒 Claude 自己撞（不開子 AI）；這句話還沒撞過就要結束回覆時，擋下要它先寫草稿；這段對話還沒讀過、寫過那個專案的 PLAN 就不讓它改檔；分成 public、private 兩格的專案，機密那邊的東西不讓它寫進 public；只有使用者打 /wei:style 時才放行寫入、刪除風格資料夾，碰到風格資料夾後重新產生一覽頁",
   "hooks": {
     "SessionStart": [
       {
@@ -60,7 +60,41 @@
             "args": [
               "-I",
               "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "0"
+            ],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "1"
+            ],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "2"
+            ],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "3"
             ],
             "timeout": 5
           }

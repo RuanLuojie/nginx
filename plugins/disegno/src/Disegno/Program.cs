@@ -62,7 +62,7 @@ internal sealed class Hook
         events = new()
         {
             ["SessionStart"] = SessionStart,
-            ["UserPromptSubmit"] = WarnSilent,
+            ["UserPromptSubmit"] = Sentence,
             ["PreToolUse"] = Guard,
             ["PostToolUse"] = AfterTool,
             ["SessionEnd"] = SessionEnd,
@@ -117,7 +117,7 @@ internal sealed class Hook
     static JsonObject Decide(string decision, string reason) =>
         new() { ["hookSpecificOutput"] = new JsonObject { ["hookEventName"] = "PreToolUse", ["permissionDecision"] = decision, ["permissionDecisionReason"] = reason } };
 
-    // ---- 有沒有啟動、有沒有被移除 ----
+    // ---- 這段對話拿到這一版的指路沒、有沒有被移除 ----
 
     /// <summary>拿來當檔名的對話編號</summary>
     static string SessionName(JsonObject payload) => Regex.Replace(Json.Text(payload, "session_id"), "[^A-Za-z0-9_-]", "_");
@@ -141,13 +141,32 @@ internal sealed class Hook
 
     static DateTime Changed(string path) => Edge.Guard(() => File.GetLastWriteTimeUtc(path), DateTime.MinValue);
 
-    /// <summary>記下這段對話有啟動；沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉</summary>
-    void MarkRunning(JsonObject payload)
+    /// <summary>這一版：外掛宣告檔寫的版本</summary>
+    string Version => Json.Text(Read(Path.Combine(root, ".claude-plugin", "plugin.json")), "version");
+
+    /// <summary>指路交給這段對話的紀錄，裡面寫交的是哪一版；別的外掛看這個檔在不在，就知道 disegno 在這段對話有沒有啟動</summary>
+    string GivenMark(JsonObject payload) => Path.Combine(Running, SessionName(payload));
+
+    /// <summary>這段對話拿到這一版的指路沒</summary>
+    bool Given(JsonObject payload) => Edge.Guard<string?>(() => File.ReadAllText(GivenMark(payload)), null) == Version;
+
+    /// <summary>
+    /// Claude 手上沒有這一版的指路時（開對話、對話壓縮後重開、開著的對話換上這一版）：清掉放太久的紀錄，交指路，記下這一版交過了；
+    /// 沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉
+    /// </summary>
+    JsonObject Give(JsonObject payload)
     {
+        Sweep();
         var limit = DateTime.UtcNow.AddDays(-Json.Number(run, "keep_days", 30));
         foreach (var old in Entries(Running).Concat(Entries(Checked)).Where(path => Changed(path) < limit))
             Edge.Guard(() => File.Delete(old));
-        Touch(Path.Combine(Running, SessionName(payload)));
+        var mark = GivenMark(payload);
+        Edge.Guard(() =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(mark)!);
+            File.WriteAllText(mark, Version);
+        });
+        return Told(Json.Text(payload, "hook_event_name"), Pointer());
     }
 
     void UnmarkRunning(JsonObject payload)
@@ -180,7 +199,7 @@ internal sealed class Hook
         return siblings[false].Where(_ => speaks).ToList();
     }
 
-    /// <summary>一段對話只在第一句話看一次（開對話的 hook 這時都跑完了）：有沒啟動的，直接顯示給使用者，也交給 Claude</summary>
+    /// <summary>一段對話只看一次，在 disegno 自己交完指路之後的第一句話看（同一批載入的外掛這時都記好了）：有沒啟動的，直接顯示給使用者，也交給 Claude</summary>
     JsonObject WarnSilent(JsonObject payload)
     {
         var seen = Path.Combine(Checked, SessionName(payload));
@@ -265,14 +284,15 @@ internal sealed class Hook
 
     // ---- 每種事件 ----
 
-    /// <summary>開對話：清掉放太久的紀錄；對話壓縮後重開的，之前讀過的內容已經不在 Claude 手上，紀錄清掉、改畫面檔前重讀</summary>
+    /// <summary>開對話：交指路；對話壓縮後重開的，之前讀過的內容已經不在 Claude 手上，紀錄清掉、改畫面檔前重讀</summary>
     JsonObject SessionStart(JsonObject payload)
     {
-        Sweep();
-        MarkRunning(payload);
         Rule.Pick(Json.Text(payload, "source") == "compact", () => Forget(SessionFolder(payload)), Rule.Nothing);
-        return Told("SessionStart", Pointer());
+        return Give(payload);
     }
+
+    /// <summary>送進來一句話：這段對話還沒拿到這一版的指路就先交；拿到了的，看別的外掛有沒有啟動</summary>
+    JsonObject Sentence(JsonObject payload) => Rule.Pick(Given(payload), () => WarnSilent(payload), () => Give(payload));
 
     /// <summary>
     /// 工具要跑之前：讀規則、範本的直接放行，不跳權限詢問（規則放在專案外，不放行的話每一份都要使用者按同意）；

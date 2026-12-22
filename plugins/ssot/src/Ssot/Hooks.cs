@@ -56,16 +56,22 @@ internal sealed class Hooks
         return Rule.Pick(events.ContainsKey(name), () => Store.Held(place, place.SessionsLock, 100, 50, () => handle(payload, id)), () => null);
     }
 
-    /// <summary>開對話：清掉舊版留下的資料；記下這段對話開在哪個資料夾（被壓縮、清空後重新開始時，之前給過的知識要重新給）；補整理之前沒整理完的對話</summary>
+    /// <summary>開對話：記下這段對話開在哪個資料夾（被壓縮、清空後重新開始時，之前給過的知識要重新給）</summary>
     string? Start(JsonObject payload, string id)
     {
-        RemoveFormer();
-        new Siblings(place).Mark(id);
+        Meet(id);
         var session = Session.Read(place, id);
         session.Project = Rule.First(session.Project, Json.Text(payload, "cwd"));
         Rule.Pick(Restarts.Contains(Json.Text(payload, "source")), session.Given.Clear, Rule.Nothing);
         session.Write(place, id);
+        return null;
+    }
 
+    /// <summary>這段對話碰到這一版的 ssot 時先做的事（開對話，或開著的對話換上這一版）：清掉舊版留下的資料，記下碰過了，補整理之前沒整理完的對話</summary>
+    void Meet(string id)
+    {
+        RemoveFormer();
+        new Siblings(place).Mark(id);
         foreach (var file in Files(place.Jobs))
         {
             var job = Session.SafeName(Path.GetFileNameWithoutExtension(file));
@@ -77,7 +83,6 @@ internal sealed class Hooks
         }
         foreach (var file in Files(place.Sessions).Where(file => DateTime.UtcNow - File.GetLastWriteTimeUtc(file) > SessionsKept))
             Delete(file);
-        return null;
     }
 
     static string[] Files(string folder) => Edge.Guard(() => Directory.GetFiles(folder, "*.json"), []);
@@ -97,14 +102,20 @@ internal sealed class Hooks
             Delete(entry);
     }
 
-    /// <summary>使用者送出一句話：記下他自己打的字（貼上的、引用的不算），讀改檔時拿來查知識；同一個市集有外掛沒啟動就告訴使用者</summary>
+    /// <summary>
+    /// 使用者送出一句話：記下他自己打的字（貼上的、引用的不算），讀改檔時拿來查知識；
+    /// 這段對話還沒碰過這一版（開著的對話換上這一版）就先做碰到時要做的事；碰過了的，同一個市集有外掛沒啟動就告訴使用者
+    /// </summary>
     string? Said(JsonObject payload, string id)
     {
+        var siblings = new Siblings(place);
+        var met = siblings.Met(id);
+        Rule.Pick(met, Rule.Nothing, () => Meet(id));
         var session = Session.Read(place, id);
         session.Prompt = Words.OwnWords(Json.Text(payload, "prompt"));
         session.Project = Rule.First(session.Project, Json.Text(payload, "cwd"));
         session.Write(place, id);
-        return new Siblings(place).Warn(id, Json.Text(payload, "cwd"));
+        return Rule.Pick(met, () => siblings.Warn(id, Json.Text(payload, "cwd")), () => null);
     }
 
     /// <summary>
