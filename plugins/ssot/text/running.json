@@ -1,0 +1,15 @@
+{
+  "dir": "running",
+  "checked": "checked",
+  "keep_days": 30,
+  "silent": "外掛 {{names}} 在這段對話沒有啟動（設定裡是開著的）。最常見的原因：有另一個同名的外掛先被載入（例：claude.ai 帳號上傳的），同名的 Claude Code 只載入一份。把同名的那一份移除或改名，再開新的對話；沒有同名的，到外掛清單看它的錯誤。Claude：這次回覆時把這件事告訴使用者。",
+  "undone_dir": "undone",
+  "undone_names": {
+    "SessionStart": "開對話時的準備",
+    "UserPromptSubmit": "收到訊息時記下這句話",
+    "PreToolUse": "讀檔、改檔之前交相關的知識",
+    "PreCompact": "對話壓縮前整理知識"
+  },
+  "undone": "ssot：有檢查沒做完就停了（通常是電腦太忙，超過時間上限）：{{names}}。",
+  "undone_ask": "Claude：這次回覆時把這件事告訴使用者。交知識那一項沒做完的，用查知識的工具自己查一次。"
+}
