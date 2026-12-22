@@ -1,5 +1,7 @@
 # sh 腳本在 macOS、Linux 上執行，換行一定要是 LF；Windows 的 git 設定成自動換 CRLF 時也不換
 *.sh text eol=lf
 plugins/wei/runtime/python text eol=lf
+plugins/ssot/bin/ssot text eol=lf
+plugins/disegno/bin/disegno text eol=lf
 # Windows 的 .bat 換行一定要是 CRLF，不然 cmd 會讀錯行
 *.bat text eol=crlf

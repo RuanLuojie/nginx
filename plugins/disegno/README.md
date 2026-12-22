@@ -4,13 +4,11 @@
 
 ## 安裝
 
-照 nginx 的 [README](../../README.md) 裝，安裝時要帶 Python 指令：
+照 nginx 的 [README](../../README.md) 裝，不用先裝 Python 或其他軟體，支援的系統見那一份的[表](../../README.md#支援的系統)：
 
 ```
-claude plugin install disegno@nginx --config python=python3
+claude plugin install disegno@nginx
 ```
-
-Windows 把 `python3` 換成 `python`。
 
 ## 看範本
 

@@ -16,6 +16,12 @@ internal sealed class Place(string plugin, string data)
     /// <summary>這一版的東西都放在資料資料夾的 kb/ 底下；資料資料夾裡其他的都是舊版留下的</summary>
     public string Kb => Path.Combine(Data, "kb");
 
+    /// <summary>
+    /// 外掛已經移除了：Claude Code 在程式資料夾放了 .orphaned_at，裝著的外掛裡也沒有它（換版時舊版也有 .orphaned_at，但外掛還裝著）。
+    /// 移除前就開著的對話還會叫 hook、背景可能還在整理，這時什麼都不寫，免得把刪掉的資料資料夾又建回來
+    /// </summary>
+    public bool Removed => File.Exists(Path.Combine(Plugin, ".orphaned_at")) & !new Siblings(this).Installed();
+
     public string Knowledge => Path.Combine(Kb, "knowledge.json");
     public string Lock => Path.Combine(Kb, "knowledge.lock");
     /// <summary>改對話紀錄（kb/sessions/）時拿的鎖：同時有好幾支 hook 在跑（例：一次讀好幾個檔）時，一支做完下一支才讀、才寫</summary>
@@ -23,7 +29,8 @@ internal sealed class Place(string plugin, string data)
     public string Backups => Path.Combine(Kb, "backup");
     public string Sessions => Path.Combine(Kb, "sessions");
     public string Jobs => Path.Combine(Kb, "jobs");
-    public string Work => Path.Combine(Kb, "work");
+    /// <summary>舊版背景整理時的工作資料夾，現在用不到</summary>
+    public string FormerWork => Path.Combine(Kb, "work");
     public string Log => Path.Combine(Kb, "ssot.log");
     public string Model => Path.Combine(Plugin, "model");
     public string Text => Path.Combine(Plugin, "text");
@@ -171,7 +178,7 @@ internal static class Store
     public static T Held<T>(Place place, string lockFile, int times, int pause, Func<T> work)
     {
         Directory.CreateDirectory(place.Kb);
-        using var held = Edge.Until(() => Edge.Guard(() => new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None), (FileStream?)null), times, pause);
+        using var held = Edge.Until(() => Edge.Guard(() => new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Delete), (FileStream?)null), times, pause);
         return work();
     }
 

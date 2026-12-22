@@ -13,10 +13,9 @@
 ## 需要什麼
 
 - 裝好、登入的 Claude Code；在終端機輸入 `claude --version` 看得到版本
-- disegno：電腦上要有 Python 3；Windows 安裝 Python 時勾「Add python.exe to PATH」
-- wei、ssot：不用裝 Python，支援的系統見下表
+- 不用先裝 Python 或其他軟體，支援的系統見下表
 
-### wei、ssot 支援的系統
+### 支援的系統
 
 | 作業系統 | 測過的版本 | 架構 |
 |---|---|---|
@@ -33,7 +32,7 @@
 - Mac：左上角蘋果 → 關於這台 Mac → 晶片
 - Linux：終端機輸入 `uname -m`，`x86_64` 是 x64，`aarch64` 是 ARM64
 
-wei 裝好約佔 160 MB，不會動你電腦上原本的 Python；ssot 裝好約佔 130 MB（向量模型約 96 MB）。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
+wei 裝好約佔 160 MB，不會動你電腦上原本的 Python；ssot 裝好約佔 130 MB（向量模型約 96 MB）；disegno 裝好約佔 20 MB。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
 
 ## 安裝
 
@@ -50,10 +49,8 @@ wei 裝好約佔 160 MB，不會動你電腦上原本的 Python；ssot 裝好約
    ```
    claude plugin install wei@nginx
    claude plugin install ssot@nginx
-   claude plugin install disegno@nginx --config python=python3
+   claude plugin install disegno@nginx
    ```
-
-   Windows 的 disegno 把 `python3` 換成 `python`。
 
 3. 開新的對話，或在對話裡輸入 `/reload-plugins`。
 
@@ -67,8 +64,35 @@ wei 裝好約佔 160 MB，不會動你電腦上原本的 Python；ssot 裝好約
 | 再打開 | `claude plugin enable 名稱@nginx` |
 | 移除，資料留著 | `claude plugin uninstall 名稱@nginx --keep-data` |
 | 移除，資料一起刪 | `claude plugin uninstall 名稱@nginx` |
+| 移除，資料和程式檔一次清掉 | 在對話裡輸入 `/名稱:remove` |
 
 改完開新的對話才會生效。
+
+只移除其中幾個時，程式檔由 Claude Code 在 14 天後自動刪掉。
+
+全部都不用了，要刪得乾淨：
+
+1. 移除市集，三個外掛和它們的資料會一起刪掉：
+
+   ```
+   claude plugin marketplace remove nginx
+   ```
+
+2. 關掉所有對話，刪掉留下的程式檔（一個外掛都沒裝時，Claude Code 不會自動刪）：
+
+   Windows（PowerShell）：
+
+   ```
+   Remove-Item -Recurse -Force "$HOME\.claude\plugins\cache\nginx"
+   ```
+
+   macOS、Linux：
+
+   ```
+   rm -rf ~/.claude/plugins/cache/nginx
+   ```
+
+移除後還留著的只有一樣：用過 wei 的專案裡的 `private/.git`。那是 wei 替你留的修改紀錄，不會跟著刪；不要的話，自己刪掉那個資料夾。
 
 ## 更新
 

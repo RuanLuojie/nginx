@@ -14,10 +14,10 @@ internal sealed class Organizer
     /// <summary>同一塊連續失敗幾次就跳過</summary>
     const int Tries = 3;
 
-    enum Outcome { Done, Split, Failed }
+    enum Outcome { Done, Split, Failed, Removed }
 
     /// <summary>一塊整理完之後要做的事：切小再問、往前、停下等下次、跳過這一塊</summary>
-    enum Next { Split, Advance, Wait, Skip }
+    enum Next { Split, Advance, Wait, Skip, Stop }
 
     readonly Place place;
     readonly Tuning tuning;
@@ -39,15 +39,19 @@ internal sealed class Organizer
         operations = new() { ["new"] = New, ["edit"] = Edit, ["remove"] = Remove };
     }
 
+    /// <summary>整理途中外掛被移除：程式資料夾標成移除了，或資料資料夾已經刪掉</summary>
+    bool Gone => place.Removed | !Directory.Exists(place.Data);
+
     /// <summary>一塊對話最多幾個字</summary>
     public int ChunkLimit { get; init; } = 150_000;
 
-    /// <summary>整理一段對話：從上次整理到的地方讀到對話檔最後，一塊一塊整理；同一段對話同時只有一支在整理（拿不到鎖就不做）</summary>
+    /// <summary>整理一段對話：從上次整理到的地方讀到對話檔最後，一塊一塊整理；同一段對話同時只有一支在整理（拿不到鎖就不做）；
+    /// 鎖檔允許被刪，整理途中移除外掛時 Claude Code 才刪得掉資料資料夾</summary>
     /// <param name="sessionId">對話編號</param>
     public void Run(string sessionId)
     {
         Directory.CreateDirectory(place.Jobs);
-        using var held = Edge.Guard(() => new FileStream(Path.Combine(place.Jobs, Session.SafeName(sessionId) + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None), (FileStream?)null);
+        using var held = Edge.Guard(() => new FileStream(Path.Combine(place.Jobs, Session.SafeName(sessionId) + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Delete), (FileStream?)null);
         var job = Rule.Pick(held != null, () => Job.Read(place, sessionId), () => null);
         foreach (var found in new[] { job }.Where(found => found != null))
             Rule.Pick(File.Exists(found!.Transcript), () => Work(sessionId, found), () => File.Delete(Job.PathOf(place, sessionId)));
@@ -66,6 +70,7 @@ internal sealed class Organizer
             var rounds = Transcript.Rounds(chunk);
             var next = new (bool When, Next Next)[]
                 {
+                    (outcome == Outcome.Removed, Next.Stop),
                     ((outcome == Outcome.Split) & (rounds.Count > 1), Next.Split),
                     (outcome == Outcome.Done, Next.Advance),
                     (job.Failures + 1 < Tries, Next.Wait),
@@ -88,6 +93,8 @@ internal sealed class Organizer
                     job.Write(place, sessionId);
                     waiting = true;
                 },
+                // 外掛在整理途中被移除：什麼都不寫就結束
+                [Next.Stop] = () => waiting = true,
                 [Next.Skip] = () =>
                 {
                     place.Write($"整理 {sessionId}：同一塊失敗 {Tries} 次，跳過這一塊");
@@ -110,21 +117,21 @@ internal sealed class Organizer
     {
         var conversation = Transcript.Render(chunk);
         var answer = ask(Question(folder, conversation));
-        return Rule.Pick(answer.Ops != null, () =>
+        return Rule.Pick(Gone, () => Outcome.Removed, () => Rule.Pick(answer.Ops != null, () =>
         {
             var rejected = Apply(answer.Ops!);
             var retry = Rule.Pick(rejected.Count > 0, () => ask(Retry(folder, conversation, rejected)), () => new Answer([], false, ""));
-            Rule.Pick(retry.Ops != null, () =>
+            Rule.Pick(Gone, Rule.Nothing, () => Rule.Pick(retry.Ops != null, () =>
             {
                 foreach (var (op, why) in Apply(retry.Ops!))
                     place.Write($"沒有寫進去：{Json.Line(op)}；{why}");
-            }, () => place.Write("重問失敗：" + retry.Why));
-            return Outcome.Done;
+            }, () => place.Write("重問失敗：" + retry.Why)));
+            return Rule.Pick(Gone, () => Outcome.Removed, () => Outcome.Done);
         }, () =>
         {
             place.Write("整理失敗：" + answer.Why);
             return Rule.Pick(answer.TooLong, () => Outcome.Split, () => Outcome.Failed);
-        });
+        }));
     }
 
     /// <summary>交給背景 AI 的問題：這段對話開在哪個資料夾、現有的每一條知識、這一段對話</summary>

@@ -10,6 +10,8 @@ namespace Ssot.Tests;
 internal static class Program
 {
     static readonly string Plugin = FindPlugin();
+    /// <summary>這一次測試用的暫存資料夾：每個測試在裡面各開一格，全部跑完整個刪掉，不留在電腦上</summary>
+    static readonly string Scratch = Path.Combine(Path.GetTempPath(), "ssot-tests-" + Guid.NewGuid().ToString("N"));
     static readonly bool HasModel = File.Exists(Path.Combine(Plugin, "model", "model.safetensors"));
     static readonly Lazy<Bert> Model = new(() => new Bert(Path.Combine(Plugin, "model")));
     static readonly Tuning Settings = Tuning.Load(Path.Combine(Plugin, "model", "tuning.json"));
@@ -28,12 +30,15 @@ internal static class Program
             ("整理：格式不對、找不到那一行、同名都擋下", true, RejectOps),
             ("整理：讀對話、切塊、記住整理到哪", true, OrganizeTranscript),
             ("整理：失敗下次再來、三次就跳過、太長就切小", true, OrganizeFailures),
+            ("整理：外掛在整理途中被移除就什麼都不寫", true, OrganizeAfterRemoved),
             ("背景 AI 的輸出", false, WriterOutput),
             ("hook：開對話清掉舊版的資料", false, StartRemovesFormer),
             ("hook：讀檔前給知識、給過不再給、改過再給", true, GiveBeforeFile),
             ("專案：從讀改的檔判斷，只比這個專案的、共用的、講到名字的", false, ByProject),
             ("hook：同時好幾支一起跑不出錯", false, ManyAtOnce),
             ("hook：壓縮前、結束時在背景整理", false, OrganizeOnCompact),
+            ("同市集的外掛沒啟動：第一句話告訴使用者一次", false, SilentSibling),
+            ("hook：外掛移除後，還開著的對話不留東西", false, QuietAfterRemoval),
             ("查某一條：編號、名稱、找不到", false, McpTool),
             ("程式裡沒有 if、三元、switch、try、and／or", false, NoBranches),
         };
@@ -56,6 +61,7 @@ internal static class Program
                 Console.WriteLine($"沒過 {name}：{error.Message}\n{error.StackTrace}");
             }
         }
+        try { Directory.Delete(Scratch, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         Console.WriteLine(failed == 0 ? "全部通過" : $"{failed} 項沒過");
         return failed == 0 ? 0 : 1;
     }
@@ -188,7 +194,7 @@ internal static class Program
 
     static Place TempPlace(string name = "ssot-test")
     {
-        var data = Path.Combine(Path.GetTempPath(), "ssot-tests-" + Guid.NewGuid().ToString("N"), name);
+        var data = Path.Combine(Scratch, Guid.NewGuid().ToString("N"), name);
         Directory.CreateDirectory(data);
         return new Place(Plugin, data);
     }
@@ -313,6 +319,17 @@ internal static class Program
         Same(3, seen.Count, "太長就從中間切成兩塊再問");
     }
 
+    static void OrganizeAfterRemoved()
+    {
+        var (place, _) = Conversation(Row("user", "備份每天凌晨三點做，留七份"));
+        Organizer(place, question =>
+        {
+            Directory.Delete(place.Data, true);
+            return new Answer(Ops("""[{"op":"new","name":"每日備份","purpose":"資料庫壞掉時還原得回來","lines":["時間：每天凌晨三點"]}]"""), false, "");
+        }).Run("s1");
+        Check(!Directory.Exists(place.Data), "資料資料夾沒有被建回來");
+    }
+
     static void WriterOutput()
     {
         Same(1, Writer.Read("""{"type":"result","is_error":false,"structured_output":{"ops":[{"op":"remove","id":1}]}}""").Ops!.Count, "成功");
@@ -411,6 +428,56 @@ internal static class Program
             Hooks(place).Handle(Event("PreToolUse", ",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"D:\\\\work\\\\app\\\\a.cs\"}"));
         });
         Check(Session.Read(place, "s1").Prompt.StartsWith("第 "), "對話紀錄沒壞");
+    }
+
+    /// <summary>像真的一樣的 plugins 資料夾：ssot、wei 都裝著、開著，wei 會記有啟動</summary>
+    static (Place Place, string Plugins) Installed()
+    {
+        var plugins = Path.Combine(Scratch, Guid.NewGuid().ToString("N"), "plugins");
+        string Root(string name) => Path.Combine(plugins, "cache", "nginx", name, "1");
+        foreach (var name in new[] { "ssot", "wei" })
+        {
+            Directory.CreateDirectory(Path.Combine(Root(name), "text"));
+            File.Copy(Path.Combine(Plugin, "text", "running.json"), Path.Combine(Root(name), "text", "running.json"));
+        }
+        File.WriteAllText(Path.Combine(plugins, "..", "settings.json"), """{"enabledPlugins":{"ssot@nginx":true,"wei@nginx":true}}""");
+        File.WriteAllText(Path.Combine(plugins, "installed_plugins.json"), new JsonObject
+        {
+            ["plugins"] = new JsonObject(new[] { "ssot", "wei" }.Select(name => KeyValuePair.Create(name + "@nginx", (JsonNode?)new JsonArray(new JsonObject { ["installPath"] = Root(name) })))),
+        }.ToJsonString());
+        return (new Place(Root("ssot"), Path.Combine(plugins, "data", "ssot-nginx")), plugins);
+    }
+
+    static void SilentSibling()
+    {
+        var (place, plugins) = Installed();
+        Hooks(place).Handle(Event("SessionStart"));
+        var mark = Path.Combine(place.Data, "running", "s1");
+        Check(File.Exists(mark), "記下有啟動");
+        var told = Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"你好\"")) + "";
+        Check(JsonNode.Parse(told)!["systemMessage"]!.GetValue<string>().Contains("外掛 wei 在"), "告訴使用者 wei 沒啟動");
+        Same(null, Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"再一句\"")), "只說一次");
+        Hooks(place).Handle(Event("SessionEnd"));
+        Check(!File.Exists(mark), "對話關掉就拿掉紀錄");
+
+        Directory.CreateDirectory(Path.Combine(plugins, "data", "wei-nginx", "running"));
+        File.WriteAllText(Path.Combine(plugins, "data", "wei-nginx", "running", "s1"), "");
+        Same(null, Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"你好\"")), "有啟動就不說");
+        File.Delete(Path.Combine(plugins, "data", "wei-nginx", "running", "s1"));
+        File.Delete(Path.Combine(plugins, "cache", "nginx", "wei", "1", "text", "running.json"));
+        Hooks(place).Handle(Event("SessionEnd"));
+        Same(null, Hooks(place).Handle(Event("UserPromptSubmit", ",\"prompt\":\"你好\"")), "還不會記的舊版不說");
+    }
+
+    static void QuietAfterRemoval()
+    {
+        var (place, plugins) = Installed();
+        File.WriteAllText(Path.Combine(place.Plugin, ".orphaned_at"), "");
+        Check(!place.Removed, "換版後的舊版照樣能用");
+        File.WriteAllText(Path.Combine(plugins, "installed_plugins.json"), """{"version":2,"plugins":{}}""");
+        foreach (var name in new[] { "SessionStart", "UserPromptSubmit", "PreToolUse", "PreCompact", "SessionEnd" })
+            Same(null, Hooks(place).Handle(Event(name, ",\"transcript_path\":\"t.jsonl\"")), name);
+        Check(!Directory.Exists(place.Data), "資料資料夾沒有被建回來");
     }
 
     static void OrganizeOnCompact()

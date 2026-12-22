@@ -2,7 +2,9 @@
 # 交出去的每一樣東西（回覆、PLAN）都先由父 AI 自己撞過（wei 不開子 AI，太耗額度）：
 # 父 AI 每次要回覆，先用 Write 把要回的字寫進草稿檔；寫好時（PostToolUse）程式拿草稿寫材料檔、刪掉草稿、記下這一句話撞過了，提醒父 AI 讀材料自己撞。
 # 父 AI 要結束回覆（Stop）時，這一句話還沒存過草稿就擋下；照撞的結果改好的定稿不再撞第二次。
-# 父 AI 存好 PLAN.md，程式就寫那一份的材料（附上這一句話改之前的 PLAN），提醒父 AI 自己撞；這一句話還沒寫 PLAN，就不讓 AI 改對話資料夾底下的檔。
+# 父 AI 存好 PLAN.md，程式就寫那一份的材料（附上這一句話改之前的 PLAN），提醒父 AI 自己撞；這段對話還沒讀過、寫過那個專案的 PLAN，就不讓 AI 改它的檔。
+# 分成 public、private 兩格的專案（git repo 只建在 public）：PLAN 在 private 裡，排法跟 public 一樣；要把機密那邊的東西（PLAN、private 才有的格）寫進 public，擋下，告訴它放哪裡。
+# private 不會推上去，所以由 wei 替它留版本紀錄：使用者每一句話開始前和關對話時留一版（private 自己一個沒有遠端的 git），裡面的刪和改才救得回來。
 # 文本風格：只有使用者打 `/wei:style` 的那一句（和它的下一句，讓他可以直接在對話裡回答存進哪個風格）才能寫入、刪除風格資料夾；
 # 其他時候 Claude 和子 AI 碰到風格資料夾的寫入、刪除，程式擋下；風格資料夾有變動就重新產生一覽頁 styles.html。
 # 規則：不用 if、三元、try、match、and/or；一個判斷寫成一張表。外部依賴（輸入的 JSON、檔案）只在「邊界」那一段處理。
@@ -19,6 +21,14 @@ TURNS = DATA / TEXT['turns_dir']
 MATERIALS = DATA / TEXT['materials_dir']
 DRAFTS = DATA / TEXT['drafts_dir']
 PLANS = DATA / TEXT['plans_dir']
+# 同一個市集的外掛各自在自己的資料資料夾記「這段對話有啟動」；同名外掛蓋掉其中一個時，它的 hook 不會跑、沒有這個紀錄，其他外掛就看得出來。
+# 別的外掛有沒有這樣記、記在哪個資料夾，看它自己的 text/running.json；沒有這個檔的是還不會記的舊版，不判斷
+RUN = json.loads((HERE.parent / 'text' / 'running.json').read_text(encoding='utf-8'))
+RUNNING = DATA / RUN['dir']
+CHECKED = DATA / RUN['checked']
+PLUGIN = HERE.parent
+MARKET = DATA.name.partition('-')[2]
+CONFIG = DATA.parent.parent.parent
 WRITE_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
 PLAN_TOOLS = ('Write', 'Edit', 'MultiEdit')
 CHANGE_TOOLS = WRITE_TOOLS + ('Bash', 'PowerShell')
@@ -152,6 +162,49 @@ def remove(path):
         pathlib.Path(path).unlink(missing_ok=True)
 
 
+def read_object(path):
+    # 一份 JSON 檔裡的物件
+    # <remarks>外部依賴缺陷：沒有這個檔、讀不到時丟 OSError；不是 JSON、不是物件時丟 ValueError、TypeError；都當成空的</remarks>
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        return dict(json.loads(path.read_text(encoding='utf-8')))
+    return {}
+
+
+def touch(path):
+    # <remarks>外部依賴缺陷：沒有權限、磁碟滿時丟 OSError；記不進去的話，別的外掛會多提醒一次</remarks>
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+
+def drop(path):
+    # <remarks>外部依賴缺陷：刪不掉時丟 OSError；留著的紀錄過了 keep_days 天再清</remarks>
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def files_in(folder):
+    # <remarks>外部依賴缺陷：資料夾不存在、讀不到時丟 OSError；當成沒有東西</remarks>
+    with contextlib.suppress(OSError):
+        return list(folder.iterdir())
+    return []
+
+
+def git(folder, *words):
+    # 在 folder 跑一個 git 指令，交回結束碼；words 裡不能有空白（Windows 的 spawnv 不替參數加引號）
+    # <remarks>外部依賴缺陷：沒裝 git 時 which 是 None，spawnv 丟 TypeError；資料夾不在、開不起來時丟 OSError；都當成沒做成，這一次就沒留到版本</remarks>
+    with contextlib.suppress(OSError, TypeError, ValueError):
+        os.chdir(folder)
+        return os.spawnv(os.P_WAIT, shutil.which('git'), ['git', *words])
+    return -1
+
+
+def write_lines(path, lines):
+    # <remarks>外部依賴缺陷：寫不進去時丟 OSError；寫不進去的話，private 才有的格也會被留進版本，只是多佔空間</remarks>
+    with contextlib.suppress(OSError):
+        path.write_text(''.join(line + '\n' for line in lines), encoding='utf-8')
+
+
 def rule_files():
     # 外掛裡 rules/ 底下的每一條規則，一條一個檔，照檔名排（規則之間不分先後，排序只是讓每次交出去的一樣）
     return sorted((HERE.parent / TEXT['rules_dir']).glob('*.md'))
@@ -172,6 +225,61 @@ def clean_old():
     [shutil.rmtree(path, ignore_errors=True) for path in homes + data]
     [remove(DATA / name) for name in TEXT['old_files']]
     [shutil.rmtree(DATA / name, ignore_errors=True) for name in TEXT['old_dirs']]
+
+
+# ---- 有沒有啟動、有沒有被移除 ----
+
+def session_name(event):
+    # 拿來當檔名的對話編號
+    return re.sub(r'[^A-Za-z0-9_-]', '_', str(event.get('session_id', '')))
+
+
+def installed():
+    # Claude Code 記的、裝著的外掛：{名稱@市集: [每一處裝在哪]}
+    return dict(read_object(CONFIG / 'plugins' / 'installed_plugins.json').get('plugins', {}))
+
+
+def removed():
+    # 這個外掛已經移除了：Claude Code 在程式資料夾放了 .orphaned_at，裝著的外掛裡也沒有它（換版時舊版也有 .orphaned_at，但外掛還裝著）。
+    # 移除前就開著的對話還會叫 hook，這時什麼都不做，免得把刪掉的資料資料夾又建回來
+    return all([(PLUGIN / '.orphaned_at').exists(), DATA.name.removesuffix('-' + MARKET) + '@' + MARKET not in installed()])
+
+
+def mark_running(event):
+    # 記下這段對話有啟動；沒正常關掉的對話留下的紀錄，過了 keep_days 天清掉
+    limit = time.time() - RUN['keep_days'] * 86400
+    [drop(path) for path in filter(lambda path: mtime(path) < limit, files_in(RUNNING) + files_in(CHECKED))]
+    touch(RUNNING / session_name(event))
+
+
+def unmark_running(event):
+    [drop(folder / session_name(event)) for folder in (RUNNING, CHECKED)]
+
+
+def silent(event):
+    # 同一個市集裡，設定開著、這段對話卻沒啟動的外掛；有啟動的外掛好幾個時，只由名稱排最前面的那一個說，其他的交回空的
+    project = pathlib.Path(str(event.get('cwd', ''))) / '.claude'
+    enabled = {}
+    [enabled.update(read_object(path).get('enabledPlugins', {})) for path in (CONFIG / 'settings.json', project / 'settings.json', project / 'settings.local.json')]
+    places = installed()
+    def marks_of(name):
+        plugin = name + '@' + MARKET
+        folders = [read_object(pathlib.Path(place.get('installPath', '')) / 'text' / 'running.json').get('dir', '') for place in places.get(plugin, [])]
+        return [DATA.parent / (name + '-' + MARKET) / folder / session_name(event) for folder in filter(None, folders)]
+    mine = DATA.name.removesuffix('-' + MARKET)
+    names = [plugin.removesuffix('@' + MARKET) for plugin in filter(lambda plugin: all([enabled[plugin] is True, plugin.endswith('@' + MARKET)]), enabled)]
+    started = {name: any(mark.exists() for mark in marks_of(name)) for name in filter(lambda name: all([name != mine, bool(marks_of(name))]), names)}
+    speaks = all(name > mine for name in filter(started.get, started))
+    return list(filter(lambda name: all([speaks, not started[name]]), started))
+
+
+def warn_silent(event):
+    # 一段對話只在第一句話看一次（開對話的 hook 這時都跑完了）：有沒啟動的，直接顯示給使用者，也交給 Claude
+    checked = CHECKED / session_name(event)
+    names = {True: list, False: lambda: silent(event)}[checked.exists()]()
+    touch(checked)
+    text = RUN['silent'].replace('{{names}}', '、'.join(names))
+    return {True: {'systemMessage': text, 'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'additionalContext': text}}, False: {}}[bool(names)]
 
 
 # ---- 每種事件要給的東西 ----
@@ -441,6 +549,42 @@ def stopped(event):
     return next(filter(lambda row: row[0](), rows))[1]()
 
 
+def split_project(path):
+    # 分成兩格的專案：path 往上第一個符合的那一層，交回 [(public 那一格, private 那一格)]；不是這種專案交回 []。
+    # public 是建了 git repo、或旁邊有 private 的那一格（專案裡別的叫 public 的資料夾不算）；private 是旁邊有 public 的那一格
+    def match(folder):
+        beside = {TEXT['public_dir']: TEXT['private_dir'], TEXT['private_dir']: TEXT['public_dir']}.get(folder.name, '')
+        rows = [(not beside, False),
+                (folder.name == TEXT['private_dir'], (folder.parent / beside).is_dir()),
+                (True, any([(folder / '.git').exists(), (folder.parent / beside).is_dir()]))]
+        return next(filter(lambda row: row[0], rows))[1]
+    return [(folder.parent / TEXT['public_dir'], folder.parent / TEXT['private_dir']) for folder in itertools.islice(filter(match, pathlib.Path(path).parents), 1)]
+
+
+def keep_private(cwd):
+    # 對話開在分兩格的專案裡（專案資料夾、public 或 private 裡都算）：把 private 現在的樣子留一版，有變才留。
+    # 第一次先建 repo，並設成不留 private 才有的格（research、data、run：檔大、一直在變，或刪了本來就不該由 AI 做）。
+    # 使用者沒設定 git 的名字時留不了，改用 wei 的名字再留一次
+    here = pathlib.Path(cwd)
+    found = (split_project(here / TEXT['plan_file']) + split_project(here / TEXT['public_dir'] / TEXT['plan_file']))[:1]
+    def keep(private):
+        def start():
+            git(private, 'init', '-q')
+            write_lines(private / '.git' / 'info' / 'exclude', ['/' + cell + '/' for cell in TEXT['private_cells']])
+        {True: start, False: dict}[not (private / '.git').exists()]()
+        git(private, 'add', '-A')
+        changed = git(private, 'diff', '--cached', '--quiet') == 1
+        done = {True: lambda: git(private, 'commit', '-q', '-m', 'wei') == 0, False: lambda: True}[changed]()
+        {True: dict, False: lambda: git(private, '-c', 'user.name=wei', '-c', 'user.email=wei@localhost', 'commit', '-q', '-m', 'wei')}[done]()
+    [keep(private) for public, private in filter(lambda sides: sides[1].is_dir(), found)]
+
+
+def project_root(path, cwd):
+    # 這個檔在哪個專案：往上找到的第一個 git repo；都不是 git repo 的就是對話資料夾。家目錄本身是 git repo 的（例：存設定檔用）不算
+    found = filter(lambda folder: all([(folder / '.git').exists(), folder != pathlib.Path.home()]), pathlib.Path(path).parents)
+    return next(found, pathlib.Path(cwd))
+
+
 def changed_plans(cwd, since, record):
     # 這一句話之後 cwd 底下改過的每一份 PLAN：找得到的檔（最多看 walk_limit 個），加上撞過、之後又改過的（大資料夾也找得到）；同一份只算一次
     walked = filter(is_plan, newer_files(cwd, since))
@@ -459,19 +603,43 @@ def note_plan_read(event):
 
 
 def plan_first(event):
-    # 父 AI 或子代理要用 Write、Edit 改對話資料夾底下 PLAN.md 以外的檔：這段對話還沒讀過、寫過對話資料夾底下的任何一份 PLAN.md，擋下，叫它先讀 PLAN、沒有就先寫；
-    # 手上有 PLAN 之後，使用者再打幾句話都不用為了改檔再改一次 PLAN（那樣父 AI 會把做法硬寫進 PLAN，或回頭問使用者要一句話當依據）
+    # 父 AI 或子代理要用 Write、Edit 改對話資料夾底下的檔：這段對話還沒讀過、寫過那個專案的任何一份 PLAN，擋下，叫它先讀 PLAN、沒有就先寫；
+    # 手上有 PLAN 之後，使用者再打幾句話都不用為了改檔再改一次 PLAN（那樣父 AI 會把做法硬寫進 PLAN，或回頭問使用者要一句話當依據）。
+    # 分成兩格的專案：PLAN 在 private；要在 public 新建 PLAN.md、或寫進 private 才有的格（例：research），擋下，告訴它放哪裡；
+    # 要在 public 的 products/<產品>/ 新建規則沒列的東西（那一格只放宣告、說明、去處的資料夾），也擋下，告訴它 private 的同一格在哪。
+    # 還沒分兩格的專案：PLAN 就在專案裡，照它實際在哪；分不分由使用者決定
     target = target_of(event)
     cwd = str(event.get('cwd', ''))
     session = str(event.get('session_id', ''))
     turn = load_turn(session)
-    asked = all([event.get('tool_name') in WRITE_TOOLS, bool(cwd), under(target, pathlib.Path(cwd)), not under(target, DATA), not is_plan(target), 'time' in turn])
+    asked = all([event.get('tool_name') in WRITE_TOOLS, bool(cwd), not under(target, DATA), 'time' in turn])
+    split = split_project(target)
+    public, private = (split + [(project_root(target, cwd), project_root(target, cwd))])[0]
+    inside = any([under(target, pathlib.Path(cwd)), under(target, public), under(target, private)])
+    # target 在 public 裡的相對路徑；不在 public 裡的用不到，放一個佔位的
+    relative = {True: lambda: pathlib.Path(target[len(str(public)) + 1:]), False: lambda: pathlib.Path(TEXT['plan_file'])}[under(target, public)]()
+    secret = all([bool(split), under(target, public),
+                  any([relative.parts[0] in TEXT['private_cells'], all([relative.name == TEXT['plan_file'], not pathlib.Path(target).exists()])])])
+    def stray():
+        # 要新建的東西在 public 的 products/<產品>/ 裡、又不是那一格放的：直接放在產品底下的只能是宣告和說明，資料夾只能是去處（deploy/ 底下有的，或這個產品的宣告裡列的）
+        parts = relative.parts
+        product = public / TEXT['products_dir'] / (parts[1:2] + ('',))[0]
+        targets = [folder.name for folder in files_in(public / TEXT['deploy_dir'])] + list(as_dict(read_object(product / TEXT['product_file']).get('deploy')))
+        allowed = {3: lambda: parts[2] in TEXT['product_files']}.get(len(parts), lambda: (parts[2:3] + ('',))[0] in targets)()
+        return all([bool(split), under(target, public), len(parts) >= 3, parts[0] == TEXT['products_dir'], not pathlib.Path(target).exists(), not allowed])
     def checked():
+        plans = sorted(filter(is_plan, itertools.islice(walk_files(private), TEXT['walk_limit'])))
         record = plan_record(session)
-        held = any(under(value[0], pathlib.Path(cwd)) for value in record.values())
-        changed = changed_plans(cwd, turn['time'], record)
-        return {True: dict, False: lambda: deny(TEXT['plan_first_denied'])}[any([held, bool(changed)])]()
-    return {True: checked, False: dict}[asked]()
+        held = any(under(value[0], private) for value in record.values())
+        changed = changed_plans(private, turn['time'], record)
+        reason = fill(TEXT['plan_first_denied'], project={True: public.parent, False: public}[bool(split)].name, plans=bullets(plans, fill(TEXT['no_project_plans'], folder=private)))
+        return {True: dict, False: lambda: deny(reason)}[any([held, bool(changed)])]()
+    rows = [(not all([asked, inside]), dict),
+            (secret, lambda: deny(fill(TEXT['plan_inside_denied'], place=private / relative))),
+            (stray(), lambda: deny(fill(TEXT['product_cell_denied'], place=private / relative))),
+            (is_plan(target), dict),
+            (True, checked)]
+    return next(filter(lambda row: row[0], rows))[1]()
 
 
 def own_file(event):
@@ -503,6 +671,8 @@ PART = int((sys.argv[1:] + ['0'])[0])
 def session_start(event):
     clean_old()
     make_data()
+    # 只由第 0 份的 hook 記一次
+    {0: lambda: mark_running(event)}.get(PART, dict)()
     # 一覽頁只由第 0 份的 hook 重新產生一次，其他幾份不重複做
     {0: refresh_style_page}.get(PART, dict)()
     mine = (parts(rule_texts(), str(event.get('session_id', ''))) + [''] * (PART + 1))[PART]
@@ -510,7 +680,8 @@ def session_start(event):
 
 
 def typed_sentence(event):
-    # 使用者自己打了一句話：記下是不是 `/wei:style`；記下這句話和時間，這一句話還沒撞過草稿
+    # 使用者自己打了一句話：先把 private 留一版；記下是不是 `/wei:style`；記下這句話和時間，這一句話還沒撞過草稿
+    keep_private(str(event.get('cwd', '')))
     record_style_turn(event)
     session = str(event.get('session_id', ''))
     turn = dict(fresh_turn(), prompt=own_words(event.get('prompt', '')))
@@ -519,12 +690,14 @@ def typed_sentence(event):
     # 用 time.time() 比，剛改的檔可能被當成比這句話舊。寫不進去（修改時間是 0）就照原本的時間
     written = mtime(TURNS / (session + '.json'))
     save_turn(session, dict(turn, time={0.0: turn['time']}.get(written, written)))
-    return {}
+    return warn_silent(event)
 
 
 def session_end(event):
-    # 對話關掉：清掉這段對話的暫存
+    # 對話關掉：把 private 留一版；清掉這段對話的暫存
+    keep_private(str(event.get('cwd', '')))
     forget(str(event.get('session_id', '')))
+    unmark_running(event)
     return {}
 
 
@@ -565,7 +738,8 @@ EVENTS = {
 def handle(event):
     # 子 AI 裡的事件（帶 agent_id）只處理 PreToolUse：風格門禁、先寫 PLAN 對子 AI 也要擋，其他是給父 AI 的
     chosen = EVENTS.get(event.get('hook_event_name', ''), nothing)
-    return {True: chosen, False: nothing}[any(['agent_id' not in event, event.get('hook_event_name') == 'PreToolUse'])](event)
+    mine = any(['agent_id' not in event, event.get('hook_event_name') == 'PreToolUse'])
+    return {True: chosen, False: nothing}[all([mine, not removed()])](event)
 
 
 # 輸入照 UTF-8 讀（Windows 的預設編碼不是 UTF-8）；輸出用 ASCII 跳脫，任何系統的編碼都寫得出去

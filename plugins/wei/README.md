@@ -13,7 +13,7 @@
 
 ## 需要什麼
 
-- 支援的系統見 nginx 的 [README](../../README.md#wei-支援的系統)，不用裝 Python
+- 支援的系統見 nginx 的 [README](../../README.md#支援的系統)，不用裝 Python
 
 ## 安裝
 
@@ -49,4 +49,5 @@
 `~/.claude/plugins/data/wei-nginx/`，你存的風格在 `style/`，一覽頁是 `style/styles.html`。
 
 - 移除會連資料一起刪；要留就加 `--keep-data`，暫時不用就用 `disable`。
+- 專案分成 `public/`、`private/` 兩格時，wei 會在 `private/` 建一個沒有遠端的 git 留版本紀錄（要裝 git）。移除 wei 不會刪它，因為那是你自己的修改紀錄；不要的話，刪掉專案裡的 `private/.git` 資料夾。
 - 開對話時，wei 會刪掉 stress（wei 的舊名）留下的三個資料夾：`~/.stress-runs/`、`~/.claude/plugins/data/stress-nginx/`、`~/.claude/plugins/data/stress-hardskill/`。

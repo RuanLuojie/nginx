@@ -5,8 +5,17 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOOK = ROOT / 'hooks' / 'wei.py'
 TEXT = json.loads((ROOT / 'text' / 'wei.json').read_text(encoding='utf-8'))
 WORK = pathlib.Path(tempfile.mkdtemp(prefix='wei-test-'))
+def wipe(folder):
+    # 整個資料夾刪掉；git 的檔在 Windows 是唯讀的，先改成可寫再刪，不然會留下刪一半的版本庫
+    def force(function, path, _):
+        os.chmod(path, 0o700)
+        function(path)
+    if os.path.exists(folder):
+        shutil.rmtree(folder, onerror=force)
+
+
 # 測試完把這次的資料夾刪掉，不留在暫存資料夾裡
-atexit.register(shutil.rmtree, WORK, True)
+atexit.register(wipe, WORK)
 HOME = WORK / 'home'
 DATA = HOME / '.claude' / 'plugins' / 'data' / 'wei-nginx'
 
@@ -377,67 +386,148 @@ class Collide(unittest.TestCase):
 
 
 class PlanFirst(unittest.TestCase):
-    # 這段對話還沒讀過、寫過 PLAN，就不讓父 AI、子代理用 Write、Edit 改對話資料夾底下的檔
+    # 這段對話還沒讀過、寫過那個專案的 PLAN，就不讓父 AI、子代理用 Write、Edit 改它的檔。
+    # 分成 public、private 兩格的專案（git repo 只建在 public）：PLAN 在 private，機密那邊的東西寫不進 public；還沒分的專案，PLAN 就在專案裡
     def setUp(self):
         self.project = WORK / 'plan-project'
-        shutil.rmtree(self.project, ignore_errors=True)
-        self.project.mkdir(parents=True)
+        wipe(self.project)
+        self.public = self.project / TEXT['public_dir']
+        self.private = self.project / TEXT['private_dir']
+        (self.public / '.git').mkdir(parents=True)
+        self.private.mkdir()
+
+    def use(self, event, tool, session, path, cwd=None, agent_id=None):
+        agent = {True: {}, False: {'agent_id': agent_id}}[agent_id is None]
+        return run({'hook_event_name': event, 'tool_name': tool, 'session_id': session, 'cwd': str(cwd or self.project), 'tool_input': {'file_path': str(path), 'content': 'x'}, **agent})
 
     def write(self, session, path, **extra):
-        return run(dict({'hook_event_name': 'PreToolUse', 'tool_name': 'Write', 'session_id': session, 'cwd': str(self.project), 'tool_input': {'file_path': str(path), 'content': 'x'}}, **extra))
+        return self.use('PreToolUse', 'Write', session, path, **extra)
 
-    def denied(self, output):
-        return output.get('hookSpecificOutput', {}).get('permissionDecisionReason') == TEXT['plan_first_denied']
+    def read(self, session, path, **extra):
+        return self.use('PreToolUse', 'Read', session, path, **extra)
 
-    def save(self, session, path, text):
-        # 父 AI 用 Write 存 PLAN：寫檔，PostToolUse 撞那一份（假的 claude 回零個）
+    def reason(self, output):
+        reason = output.get('hookSpecificOutput', {}).get('permissionDecisionReason', '')
+        self.assertNotIn('{{', reason)
+        return reason
+
+    def put(self, path, text='功能：目的'):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
-        return run({'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'session_id': session, 'cwd': str(self.project), 'tool_input': {'file_path': str(path), 'content': text}})
+        os.utime(path, (1, 1))
+        return path
 
-    def read(self, session, path):
-        return run({'hook_event_name': 'PreToolUse', 'tool_name': 'Read', 'session_id': session, 'cwd': str(self.project), 'tool_input': {'file_path': str(path)}})
-
-    def test_needs_a_plan_in_this_conversation(self):
+    def test_blocked_until_the_plan_is_read(self):
+        plan = self.put(self.private / 'products' / 'Shop' / 'PLAN.md')
+        drawing = self.private / 'products' / 'Shop' / 'blueprint' / 'home.png'
         say('P1', '幫我加一個功能')
-        self.assertTrue(self.denied(self.write('P1', self.project / 'src' / 'app.py')))
-        # PLAN.md 本身可以寫（檔名不分大小寫）
-        self.assertEqual(self.write('P1', self.project / 'PLAN.md'), {})
-        self.assertEqual(self.write('P1', self.project / 'plan.md'), {})
-        plan = self.project / 'src' / 'PLAN.md'
-        self.save('P1', plan, '功能：目的\n- 需求')
-        self.assertEqual(self.write('P1', self.project / 'src' / 'app.py'), {})
-        # 子代理照同一段對話的紀錄判斷
-        self.assertEqual(self.write('P1', self.project / 'src' / 'app.py', agent_id='a1'), {})
-        # 手上有 PLAN 了：使用者再打一句話，不用為了改檔再改一次 PLAN
+        # 擋下時寫出是哪個專案、PLAN 在哪；讀不存在的不算
+        self.assertIn('「plan-project」', self.reason(self.write('P1', self.public / 'src' / 'app.py')))
+        self.assertIn(str(plan), self.reason(self.write('P1', self.public / 'src' / 'app.py')))
+        self.read('P1', self.private / 'missing' / 'PLAN.md')
+        self.assertTrue(self.reason(self.write('P1', self.public / 'src' / 'app.py')))
+        self.read('P1', plan)
+        self.assertEqual(self.write('P1', self.public / 'src' / 'app.py'), {})
+        self.assertEqual(self.write('P1', self.public / 'src' / 'app.py', agent_id='a1'), {})
+        # private 裡 PLAN 以外的東西（例：設計圖）也是照 PLAN 做的
+        self.assertEqual(self.write('P1', drawing), {})
+        # 手上有 PLAN 了：使用者再打一句話，不用為了改檔再改一次 PLAN；別段對話讀的不算
         say('P1', '好，繼續')
-        self.assertEqual(self.write('P1', self.project / 'src' / 'app.py'), {})
+        self.assertEqual(self.write('P1', self.public / 'src' / 'app.py'), {})
+        say('P2', '接著做')
+        self.assertTrue(self.reason(self.write('P2', self.public / 'src' / 'app.py')))
+        self.assertTrue(self.reason(self.write('P2', drawing)))
 
-    def test_reading_a_plan_counts(self):
-        # 讀過這個專案已經有的 PLAN 就算手上有 PLAN；沒有那個檔的不算；別段對話讀的不算
-        plan = self.project / 'PLAN.md'
-        plan.write_text('功能：目的', encoding='utf-8')
-        os.utime(plan, (1, 1))
-        say('P6', '接著做')
-        self.assertTrue(self.denied(self.write('P6', self.project / 'app.py')))
-        self.read('P6', self.project / 'missing' / 'PLAN.md')
-        self.assertTrue(self.denied(self.write('P6', self.project / 'app.py')))
-        self.read('P6', plan)
-        self.assertEqual(self.write('P6', self.project / 'app.py'), {})
-        say('P7', '接著做')
-        self.assertTrue(self.denied(self.write('P7', self.project / 'app.py')))
+    def test_a_new_project_writes_its_plan_in_private(self):
+        say('N1', '做一個新的站台')
+        self.assertIn(str(self.private), self.reason(self.write('N1', self.public / 'app.py')))
+        # public 裡不能新建 PLAN.md，告訴它排在 private 的同一個位置
+        inside = self.reason(self.write('N1', self.public / 'products' / 'Shop' / 'PLAN.md'))
+        plan = self.private / 'products' / 'Shop' / 'PLAN.md'
+        self.assertIn(str(plan), inside)
+        self.assertEqual(self.write('N1', plan), {})
+        self.put(plan)
+        self.assertIn(str(plan), context(self.use('PostToolUse', 'Write', 'N1', plan)))
+        self.assertEqual(self.write('N1', self.public / 'app.py'), {})
+
+    def test_what_belongs_in_private_stays_out_of_public(self):
+        plan = self.put(self.private / 'PLAN.md')
+        say('S1', '做實驗')
+        self.read('S1', plan)
+        for cell in TEXT['private_cells']:
+            self.assertIn(str(self.private / cell / 'a' / 'note.md'), self.reason(self.write('S1', self.public / cell / 'a' / 'note.md')))
+            self.assertEqual(self.write('S1', self.private / cell / 'a' / 'note.md'), {})
+            # 只看 public 的第一層：程式自己的資料夾剛好同名不算
+            self.assertEqual(self.write('S1', self.public / 'src' / 'Site' / cell / 'a.json'), {})
+        # public 裡本來就有的 PLAN.md（例：接手別人的專案，對方的 repo 整個放進 public）照樣能改
+        theirs = self.put(self.public / 'docs' / 'PLAN.md')
+        self.assertEqual(self.write('S1', theirs), {})
+
+    def test_a_product_cell_only_takes_what_the_rule_lists(self):
+        # public 的 products/<產品>/ 只放宣告、說明、去處的資料夾；別的（例：設計圖、機器清單）擋下，告訴它 private 的同一格
+        plan = self.put(self.private / 'products' / 'Shop' / 'PLAN.md')
+        (self.public / 'deploy' / 'Server').mkdir(parents=True)
+        shop = self.public / 'products' / 'Shop'
+        say('C1', '做安裝檔')
+        self.read('C1', plan)
+        for path in (shop / 'product.json', shop / 'README.md', shop / 'Server' / 'Dockerfile', self.public / 'products' / 'README.md'):
+            self.assertEqual(self.write('C1', path), {}, path)
+        for rest in (('blueprint', 'home.png'), ('machines.json',), ('Desktop', 'Package.wxs')):
+            self.assertIn(str(self.private.joinpath('products', 'Shop', *rest)), self.reason(self.write('C1', shop.joinpath(*rest))), rest)
+        # 宣告裡列了這個去處就放得進去；已經在那裡的檔（例：接手別人的專案）照樣能改
+        self.put(shop / 'product.json', '{"deploy": {"Desktop": "src/Shop.App"}}')
+        self.assertEqual(self.write('C1', shop / 'Desktop' / 'Package.wxs'), {})
+        self.assertEqual(self.write('C1', self.put(shop / 'notes' / 'old.md')), {})
+
+    def test_works_when_the_conversation_is_opened_in_public(self):
+        plan = self.put(self.private / 'PLAN.md')
+        say('K1', '改一下')
+        self.assertIn(str(plan), self.reason(self.write('K1', self.public / 'a.py', cwd=self.public)))
+        self.assertIn(str(self.private / 'PLAN.md'), self.reason(self.write('K1', self.public / 'PLAN.md', cwd=self.public)))
+        self.read('K1', plan, cwd=self.public)
+        self.assertEqual(self.write('K1', self.public / 'a.py', cwd=self.public), {})
+
+    def test_a_project_that_is_not_split_keeps_its_plan_inside(self):
+        # 還沒分兩格的專案：程式只講它的 PLAN 實際在哪；裡面叫 public 的資料夾（例：網站的靜態檔）不算分了兩格
+        old = WORK / 'plan-old'
+        wipe(old)
+        (old / '.git').mkdir(parents=True)
+        plan = self.put(old / 'products' / 'Shop' / 'PLAN.md')
+        static = old / 'src' / 'Site' / 'public' / 'robots.txt'
+        say('M1', '接著做')
+        reason = self.reason(self.write('M1', static, cwd=old))
+        self.assertIn('「plan-old」', reason)
+        self.assertIn(str(plan), reason)
+        self.assertNotIn(TEXT['private_dir'], reason.replace(str(old), ''))
+        self.read('M1', plan, cwd=old)
+        self.assertEqual(self.write('M1', static, cwd=old), {})
+        # 已經有的 PLAN 照樣能改，新的一份也寫在專案裡
+        self.assertEqual(self.write('M1', plan, cwd=old), {})
+        self.assertEqual(self.write('M1', old / 'deploy' / 'Server' / 'PLAN.md', cwd=old), {})
+        self.assertEqual(self.write('M1', old / 'research' / 'a.md', cwd=old), {})
+
+    def test_the_plan_of_another_project_does_not_count(self):
+        # 對話開在放很多專案的資料夾：看要改的檔在哪個專案
+        both = WORK / 'plan-many'
+        wipe(both)
+        for name in ('one', 'two'):
+            (both / name / TEXT['public_dir'] / '.git').mkdir(parents=True)
+            self.put(both / name / TEXT['private_dir'] / 'PLAN.md')
+        say('O1', '改一下')
+        self.read('O1', both / 'one' / TEXT['private_dir'] / 'PLAN.md', cwd=both)
+        self.assertEqual(self.write('O1', both / 'one' / TEXT['public_dir'] / 'a.py', cwd=both), {})
+        self.assertIn(str(both / 'two' / TEXT['private_dir'] / 'PLAN.md'), self.reason(self.write('O1', both / 'two' / TEXT['public_dir'] / 'a.py', cwd=both)))
 
     def test_plan_changed_any_way_counts(self):
         # 這一句話之後改過 PLAN 就算寫了，不管是怎麼改的（例：用終端機改的）
         say('P4', '幫我加一個功能')
-        (self.project / 'PLAN.md').write_text('功能：目的', encoding='utf-8')
-        self.assertEqual(self.write('P4', self.project / 'app.py'), {})
+        (self.private / 'PLAN.md').write_text('功能：目的', encoding='utf-8')
+        self.assertEqual(self.write('P4', self.public / 'app.py'), {})
 
     def test_sub_ai_is_blocked_too(self):
         say('P5', '幫我加一個功能')
-        self.assertTrue(self.denied(self.write('P5', self.project / 'app.py', agent_id='a1')))
-        # 子代理也可以寫 PLAN
-        self.assertEqual(self.write('P5', self.project / 'PLAN.md', agent_id='a1'), {})
+        self.assertTrue(self.reason(self.write('P5', self.public / 'app.py', agent_id='a1')))
+        self.assertEqual(self.write('P5', self.private / 'PLAN.md', agent_id='a1'), {})
 
     def test_saved_plan_is_found_in_a_big_folder(self):
         # 資料夾大到走不完（walk_limit），撞過、之後又改過的 PLAN 照樣算改過
@@ -453,7 +543,56 @@ class PlanFirst(unittest.TestCase):
     def test_outside_the_project_and_without_a_sentence_are_free(self):
         say('P2', '問題')
         self.assertEqual(self.write('P2', WORK / 'scratch' / 'a.txt'), {})
-        self.assertEqual(self.write('P3', self.project / 'app.py'), {})
+        self.assertEqual(self.write('P3', self.public / 'app.py'), {})
+
+
+class PrivateHistory(unittest.TestCase):
+    # private 不會推上去，由 wei 替它留版本紀錄：使用者每一句話開始前和關對話時留一版，裡面刪掉、改掉的救得回來
+    def setUp(self):
+        self.project = WORK / 'history-project'
+        wipe(self.project)
+        self.public = self.project / TEXT['public_dir']
+        self.private = self.project / TEXT['private_dir']
+        (self.public / '.git').mkdir(parents=True)
+        self.drawing = self.private / 'products' / 'Shop' / 'blueprint' / 'install.md'
+        self.drawing.parent.mkdir(parents=True)
+        self.drawing.write_text('自己畫的四個視窗', encoding='utf-8')
+        (self.private / 'run' / 'Postgres').mkdir(parents=True)
+        (self.private / 'run' / 'Postgres' / 'base').write_text('資料庫的檔', encoding='utf-8')
+
+    def send(self, event, cwd, **env):
+        # 這台電腦沒設定 git 的名字也要留得下
+        return run({'hook_event_name': event, 'session_id': 'H1', 'cwd': str(cwd), 'prompt': '改用正規精靈'}, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', **env)
+
+    def git(self, *words):
+        return subprocess.run(['git', '-C', str(self.private), *words], capture_output=True, text=True, encoding='utf-8').stdout.strip()
+
+    @unittest.skipUnless(shutil.which('git'), '這台沒有 git')
+    def test_what_was_deleted_can_be_brought_back(self):
+        self.send('UserPromptSubmit', self.project)
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        # 內容沒變不多留一版；對話開在 public 裡也一樣留
+        self.send('UserPromptSubmit', self.public)
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        self.drawing.unlink()
+        self.send('SessionEnd', self.public)
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '2')
+        self.assertEqual(self.git('show', 'HEAD~1:products/Shop/blueprint/install.md'), '自己畫的四個視窗')
+        # private 才有的格不留；沒有遠端
+        self.assertEqual(self.git('ls-tree', '-r', '--name-only', 'HEAD~1'), 'products/Shop/blueprint/install.md')
+        self.assertEqual(self.git('remote'), '')
+
+    def test_nothing_is_made_elsewhere(self):
+        # 還沒分兩格的專案、放很多專案的資料夾：不建任何 repo；沒裝 git 也不出錯
+        old = WORK / 'history-old'
+        wipe(old)
+        (old / 'products').mkdir(parents=True)
+        self.assertEqual(self.send('UserPromptSubmit', old), {})
+        self.assertEqual(self.send('UserPromptSubmit', WORK), {})
+        self.assertFalse((old / '.git').exists())
+        self.assertFalse((WORK / '.git').exists())
+        self.assertEqual(self.send('UserPromptSubmit', self.project, PATH=str(FAKE_BIN)), {})
+        self.assertFalse((self.private / '.git').exists())
 
 
 class Style(unittest.TestCase):
@@ -584,12 +723,14 @@ class Declarations(unittest.TestCase):
         self.assertIn('bin/python3.12', launcher)
 
     def test_no_sub_ai(self):
-        # wei 不開子 AI（太耗額度）：沒有子 AI 的說明檔、子代理，程式只開自帶的 PostgreSQL 的程式，不開 claude
+        # wei 不開子 AI（太耗額度）：沒有子 AI 的說明檔、子代理，程式只開 git（替 private 留版本紀錄），不開 claude
         self.assertFalse((ROOT / 'agents').exists())
         self.assertFalse((ROOT / 'prompts').exists())
         source = HOOK.read_text(encoding='utf-8')
-        for word in ("'claude'", '--safe-mode', 'claude-sonnet', 'shutil.which'):
+        for word in ("'claude'", '--safe-mode', 'claude-sonnet', 'subprocess'):
             self.assertNotIn(word, source)
+        self.assertEqual(set(re.findall(r'shutil\.which\(([^)]*)\)', source)), {"'git'"})
+        self.assertEqual(set(re.findall(r'spawn\w*\([^,]*,\s*([^,]*),', source)), {"shutil.which('git')"})
 
     def test_style_skill(self):
         self.assertEqual(frontmatter(ROOT / 'skills' / 'style' / 'SKILL.md')['name'], 'style')
@@ -599,8 +740,9 @@ class Declarations(unittest.TestCase):
         self.assertIn(TEXT['style_conversation_mark'], skill)
 
     def test_no_run_skill(self):
-        # /wei:run 拿掉了：只剩 /wei:style 一個技能
-        self.assertEqual(sorted(path.name for path in (ROOT / 'skills').iterdir()), ['style'])
+        # 技能只有兩個：/wei:style、/wei:remove
+        self.assertEqual(sorted(path.name for path in (ROOT / 'skills').iterdir()), ['remove', 'style'])
+        self.assertEqual(frontmatter(ROOT / 'skills' / 'remove' / 'SKILL.md')['name'], 'remove')
 
     def test_rule_file_names(self):
         # 使用者的規則：檔名用英文小寫、單字之間用 -，不用中文，也不用只拿來排序的編號；每條規則第一行是「名稱：目的」
@@ -623,6 +765,87 @@ class Declarations(unittest.TestCase):
         shipped = filter(lambda path: all(['tests' not in path.relative_to(ROOT).parts, path.name != 'PLAN.md']), [*ROOT.rglob('*.md'), *ROOT.rglob('*.json'), *ROOT.rglob('*.py')])
         for path in shipped:
             self.assertNotIn('先不寫答案', path.read_text(encoding='utf-8'), path)
+
+
+class Siblings(unittest.TestCase):
+    # 同市集的外掛開著、這段對話卻沒啟動（例：被同名外掛蓋掉）：第一句話告訴使用者一次。外掛移除後，還開著的對話叫 hook 不留東西
+    def setUp(self):
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix='wei-sib-'))
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.plugins = self.work / 'plugins'
+        self.data = self.plugins / 'data' / 'wei-nginx'
+        # 程式放一份到像快取的位置，才能放 .orphaned_at
+        self.root = self.plugins / 'cache' / 'nginx' / 'wei' / '1'
+        shutil.copytree(ROOT / 'hooks', self.root / 'hooks')
+        shutil.copytree(ROOT / 'text', self.root / 'text')
+        shutil.copytree(ROOT / 'rules', self.root / 'rules')
+        self.sibling = self.plugins / 'cache' / 'nginx' / 'ssot' / '1'
+        (self.sibling / 'text').mkdir(parents=True)
+        (self.sibling / 'text' / 'running.json').write_text('{"dir": "running"}', encoding='utf-8')
+        self.enable({'wei@nginx': True, 'ssot@nginx': True, 'other@else': True})
+        self.install('wei', 'ssot')
+
+    def enable(self, plugins):
+        (self.work / 'settings.json').write_text(json.dumps({'enabledPlugins': plugins}), encoding='utf-8')
+
+    def install(self, *names):
+        places = {name + '@nginx': [{'installPath': str(self.plugins / 'cache' / 'nginx' / name / '1')}] for name in names}
+        (self.plugins / 'installed_plugins.json').write_text(json.dumps({'version': 2, 'plugins': places}), encoding='utf-8')
+
+    def send(self, name, **extra):
+        env = {**os.environ, 'CLAUDE_PLUGIN_DATA': str(self.data), 'HOME': str(self.work), 'USERPROFILE': str(self.work)}
+        done = subprocess.run([sys.executable, '-B', str(self.root / 'hooks' / 'wei.py')], input=json.dumps({'hook_event_name': name, 'session_id': 'A', 'cwd': str(self.work), 'prompt': '你好', **extra}).encode(), capture_output=True, env=env)
+        return json.loads(done.stdout.decode('utf-8'))
+
+    def test_tells_once_when_a_sibling_did_not_start(self):
+        self.send('SessionStart')
+        first = self.send('UserPromptSubmit')
+        self.assertIn('ssot', first['systemMessage'])
+        self.assertEqual(context(first), first['systemMessage'])
+        self.assertNotIn('{{', first['systemMessage'])
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+
+    def test_quiet_when_the_sibling_started(self):
+        mark = self.plugins / 'data' / 'ssot-nginx' / 'running' / 'A'
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+
+    def test_only_the_first_running_plugin_tells(self):
+        # 三個裡一個沒啟動：有啟動的兩個，只由名稱排前面的說
+        other = self.plugins / 'cache' / 'nginx' / 'disegno' / '1' / 'text'
+        other.mkdir(parents=True)
+        (other / 'running.json').write_text('{"dir": "running"}', encoding='utf-8')
+        self.enable({'wei@nginx': True, 'ssot@nginx': True, 'disegno@nginx': True})
+        self.install('wei', 'ssot', 'disegno')
+        mark = self.plugins / 'data' / 'disegno-nginx' / 'running' / 'A'
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        self.assertEqual(self.send('UserPromptSubmit') == {}, True)
+
+    def test_quiet_when_disabled_or_too_old_to_mark(self):
+        self.enable({'wei@nginx': True, 'ssot@nginx': False})
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+        self.enable({'wei@nginx': True, 'ssot@nginx': True})
+        (self.sibling / 'text' / 'running.json').unlink()
+        self.assertEqual(self.send('UserPromptSubmit', session_id='B'), {})
+
+    def test_mark_lasts_as_long_as_the_session(self):
+        self.send('SessionStart')
+        self.assertTrue((self.data / 'running' / 'A').exists())
+        self.send('SessionEnd')
+        self.assertFalse((self.data / 'running' / 'A').exists())
+
+    def test_leaves_nothing_after_removal(self):
+        (self.root / '.orphaned_at').touch()
+        self.install('ssot')
+        for name in ('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd'):
+            self.assertEqual(self.send(name), {}, name)
+        self.assertFalse(self.data.exists())
+
+    def test_old_version_keeps_working_after_an_update(self):
+        (self.root / '.orphaned_at').touch()
+        self.assertNotEqual(self.send('SessionStart'), {})
 
 
 class NoBranches(unittest.TestCase):

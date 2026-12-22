@@ -6,8 +6,20 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/disegno.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/disegno",
+            "args": [],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/disegno",
+            "args": [],
             "timeout": 10
           }
         ]
@@ -19,8 +31,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/disegno.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/disegno",
+            "args": [],
             "timeout": 10
           }
         ]
@@ -32,8 +44,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/disegno.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/disegno",
+            "args": [],
             "timeout": 10
           }
         ]
@@ -44,8 +56,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${user_config.python}",
-            "args": ["-B", "${CLAUDE_PLUGIN_ROOT}/hooks/disegno.py"],
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/disegno",
+            "args": [],
             "timeout": 10
           }
         ]

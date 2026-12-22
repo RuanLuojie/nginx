@@ -1,8 +1,10 @@
-# disegno 的測試：開對話時交的指路、改畫面檔前沒讀完規則就擋下、宣告檔、規則檔的格式、範本不接網路、程式不用分支語法。不開 Claude，不花額度
-import ast, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, unittest
+# disegno 的測試：開對話時交的指路、改畫面檔前沒讀完規則就擋下、宣告檔、規則檔的格式、範本不接網路、程式不用分支語法。不開 Claude，不花額度。
+# 測的是編好的程式：先編出這台電腦的那一支（Windows 放 bin/disegno.exe，其他放 bin/<平台>/disegno），再跑這份測試
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-HOOK = ROOT / 'hooks' / 'disegno.py'
+# Windows 直接啟動 disegno.exe；macOS、Linux 經過 bin/disegno 這支腳本挑平台，跟 Claude Code 啟動的方式一樣
+HOOK = [str(ROOT / 'bin' / {'nt': 'disegno.exe'}.get(os.name, 'disegno'))]
 TEXT = json.loads((ROOT / 'text' / 'disegno.json').read_text(encoding='utf-8'))
 RULES = sorted((ROOT / TEXT['rules_dir']).glob('*.md'))
 LIBRARY = ROOT / TEXT['library']
@@ -24,7 +26,7 @@ def tearDownModule():
 
 def run(payload):
     raw = payload.encode('utf-8') if isinstance(payload, str) else json.dumps(payload).encode('utf-8')
-    done = subprocess.run([sys.executable, '-B', str(HOOK)], input=raw, capture_output=True, env=dict(os.environ, CLAUDE_PLUGIN_DATA=str(DATA)))
+    done = subprocess.run(HOOK, input=raw, capture_output=True, env=dict(os.environ, CLAUDE_PLUGIN_DATA=str(DATA)))
     return json.loads(done.stdout.decode('utf-8'))
 
 
@@ -202,7 +204,7 @@ class Gate(unittest.TestCase):
         # 同一則訊息一次讀好幾份：每一份各記一個檔，不會互相蓋掉
         events = [json.dumps({'hook_event_name': 'PostToolUse', 'session_id': 'g12', 'tool_name': 'Read', 'tool_input': {'file_path': path}}).encode('utf-8') for path in REQUIRED]
         env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(DATA))
-        started = [subprocess.Popen([sys.executable, '-B', str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) for _ in events]
+        started = [subprocess.Popen(HOOK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) for _ in events]
         for process, raw in zip(started, events):
             process.communicate(raw)
         self.assertEqual(before('Edit', 'g12', file_path='/site/a.cshtml', old_string='a', new_string='b'), {})
@@ -249,12 +251,17 @@ class Gate(unittest.TestCase):
 class Declarations(unittest.TestCase):
     def test_hooks_point_at_the_script(self):
         hooks = json.loads((ROOT / 'hooks' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
-        self.assertEqual(set(hooks), {'SessionStart', 'PreToolUse', 'PostToolUse', 'SessionEnd'})
+        self.assertEqual(set(hooks), {'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SessionEnd'})
         for groups in hooks.values():
             for group in groups:
                 for hook in group['hooks']:
-                    self.assertEqual(hook['command'], '${user_config.python}')
-                    self.assertEqual(hook['args'], ['-B', '${CLAUDE_PLUGIN_ROOT}/hooks/disegno.py'])
+                    # 不用先裝東西、安裝時不用填設定：直接啟動外掛裡編好的程式
+                    self.assertEqual(hook['command'], '${CLAUDE_PLUGIN_ROOT}/bin/disegno')
+                    # 要有 args（空的也要）：Claude Code 才會直接啟動這支程式，Windows 上才找得到同名的 .exe；沒有 args 會當成一行指令交給 shell
+                    self.assertEqual(hook['args'], [])
+        launcher = (ROOT / 'bin' / 'disegno').read_bytes()
+        self.assertTrue(launcher.startswith(b'#!/bin/sh\n'))
+        self.assertNotIn(b'\r', launcher)
 
     def test_guard_sees_reads_writes_and_shells(self):
         # 讀規則要記、改檔和跑指令要看，這幾種工具都要經過 hook
@@ -273,7 +280,7 @@ class Declarations(unittest.TestCase):
         self.assertRegex(plugin['version'], r'^\d+\.\d+\.\d+$')
         self.assertEqual(plugin['license'], 'MIT')
         self.assertNotIn('@', json.dumps(plugin))
-        self.assertTrue(plugin['userConfig']['python']['required'])
+        self.assertNotIn('userConfig', plugin)
 
     def test_listed_in_the_marketplace(self):
         market = json.loads((ROOT.parents[1] / '.claude-plugin' / 'marketplace.json').read_text(encoding='utf-8'))
@@ -319,14 +326,100 @@ class Library(unittest.TestCase):
         self.assertIn('var(--body)', page)
 
 
+class Siblings(unittest.TestCase):
+    # 同市集的外掛開著、這段對話卻沒啟動（例：被同名外掛蓋掉）：第一句話告訴使用者一次。外掛移除後，還開著的對話叫 hook 不留東西
+    def setUp(self):
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix='disegno-sib-'))
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.plugins = self.work / 'plugins'
+        self.data = self.plugins / 'data' / 'disegno-nginx'
+        # 程式放一份到像快取的位置，才能放 .orphaned_at
+        self.root = self.plugins / 'cache' / 'nginx' / 'disegno' / '1'
+        shutil.copytree(ROOT / 'bin', self.root / 'bin')
+        shutil.copytree(ROOT / 'text', self.root / 'text')
+        shutil.copytree(ROOT / 'rules', self.root / 'rules')
+        self.sibling = self.plugins / 'cache' / 'nginx' / 'wei' / '1'
+        (self.sibling / 'text').mkdir(parents=True)
+        (self.sibling / 'text' / 'running.json').write_text('{"dir": "running"}', encoding='utf-8')
+        self.enable({'disegno@nginx': True, 'wei@nginx': True, 'other@else': True})
+        self.install('disegno', 'wei')
+
+    def enable(self, plugins):
+        (self.work / 'settings.json').write_text(json.dumps({'enabledPlugins': plugins}), encoding='utf-8')
+
+    def install(self, *names):
+        places = {name + '@nginx': [{'installPath': str(self.plugins / 'cache' / 'nginx' / name / '1')}] for name in names}
+        (self.plugins / 'installed_plugins.json').write_text(json.dumps({'version': 2, 'plugins': places}), encoding='utf-8')
+
+    def send(self, name, **extra):
+        env = {**os.environ, 'CLAUDE_PLUGIN_DATA': str(self.data), 'HOME': str(self.work), 'USERPROFILE': str(self.work)}
+        done = subprocess.run([str(self.root / 'bin' / pathlib.Path(HOOK[0]).name)], input=json.dumps({'hook_event_name': name, 'session_id': 'A', 'cwd': str(self.work), 'prompt': '你好', **extra}).encode(), capture_output=True, env=env)
+        return json.loads(done.stdout.decode('utf-8'))
+
+    def test_tells_once_when_a_sibling_did_not_start(self):
+        self.send('SessionStart')
+        first = self.send('UserPromptSubmit')
+        self.assertIn('wei', first['systemMessage'])
+        self.assertEqual(context(first), first['systemMessage'])
+        self.assertNotIn('{{', first['systemMessage'])
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+
+    def test_quiet_when_the_sibling_started(self):
+        mark = self.plugins / 'data' / 'wei-nginx' / 'running' / 'A'
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+
+    def test_only_the_first_running_plugin_tells(self):
+        # 三個裡一個沒啟動：有啟動的兩個，只由名稱排前面的說
+        other = self.plugins / 'cache' / 'nginx' / 'ssot' / '1' / 'text'
+        other.mkdir(parents=True)
+        (other / 'running.json').write_text('{"dir": "running"}', encoding='utf-8')
+        self.enable({'disegno@nginx': True, 'wei@nginx': True, 'ssot@nginx': True})
+        self.install('disegno', 'wei', 'ssot')
+        mark = self.plugins / 'data' / 'ssot-nginx' / 'running' / 'A'
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        self.assertEqual(self.send('UserPromptSubmit') == {}, False)
+
+    def test_quiet_when_disabled_or_too_old_to_mark(self):
+        self.enable({'disegno@nginx': True, 'wei@nginx': False})
+        self.assertEqual(self.send('UserPromptSubmit'), {})
+        self.enable({'disegno@nginx': True, 'wei@nginx': True})
+        (self.sibling / 'text' / 'running.json').unlink()
+        self.assertEqual(self.send('UserPromptSubmit', session_id='B'), {})
+
+    def test_mark_lasts_as_long_as_the_session(self):
+        self.send('SessionStart')
+        self.assertTrue((self.data / 'running' / 'A').exists())
+        self.send('SessionEnd')
+        self.assertFalse((self.data / 'running' / 'A').exists())
+
+    def test_leaves_nothing_after_removal(self):
+        (self.root / '.orphaned_at').touch()
+        self.install('wei')
+        for name in ('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd'):
+            self.assertEqual(self.send(name), {}, name)
+        self.assertFalse(self.data.exists())
+
+    def test_old_version_keeps_working_after_an_update(self):
+        (self.root / '.orphaned_at').touch()
+        self.assertNotEqual(self.send('SessionStart'), {})
+
+
 class NoBranches(unittest.TestCase):
-    # 使用者的規則：程式裡不用 if、三元運算式、try、match、and/or；外部依賴的邊界用 contextlib.suppress 處理
+    # 使用者的規則：程式裡不用 if、三元、switch、try、and/or；外部依賴的邊界只在 Edge.cs 用 try/catch 處理
     def test_no_branch_syntax(self):
+        code = re.compile(r'//[^\n]*|/\*.*?\*/|@"(?:[^"]|"")*"|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)+\'', re.S)
+        forbidden = re.compile(r'\b(?:if|else|switch|try|catch|finally|when|and|or)\b|&&|\|\||\?\?|\?\.| \? ')
+        allowed = {'Edge.cs': {'try', 'catch'}}
         found = []
-        for path in (ROOT / 'hooks').glob('*.py'):
-            tree = ast.parse(path.read_text(encoding='utf-8'))
-            found += ['%s:%d %s' % (path.name, node.lineno, type(node).__name__) for node in ast.walk(tree)
-                      if isinstance(node, (ast.If, ast.IfExp, ast.Try, ast.Match, ast.BoolOp)) or (isinstance(node, ast.comprehension) and node.ifs)]
+        sources = sorted((ROOT / 'src' / 'Disegno').glob('*.cs'))
+        self.assertTrue(sources)
+        for path in sources:
+            text = code.sub(lambda match: '\n' * match.group(0).count('\n'), path.read_text(encoding='utf-8'))
+            for number, line in enumerate(text.split('\n'), 1):
+                found += ['%s:%d %s' % (path.name, number, word.strip()) for word in forbidden.findall(line) if word.strip() not in allowed.get(path.name, set())]
         self.assertEqual(found, [])
 
 

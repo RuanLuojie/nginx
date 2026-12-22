@@ -1,7 +1,7 @@
 # 推上 dev：先測試（外掛的單元測試、宣告檔格式），沒過就停在這裡，release 不動。
-# 同時每個平台在自己的機器上編 ssot 的程式（C#，NativeAOT）。
+# 同時每個平台在自己的機器上編 ssot、disegno 的程式（C#，NativeAOT）。
 # 測過了，挑出要發布的檔、放進 wei 自帶的 Python（tools/runtime/build.sh）、ssot 每個平台的程式和向量模型（tools/ssot/model.sh），
-# 照 tools/runtime/runtime.json 每個平台開一台機器跑 wei 的每一個 hook、ssot 的檢查（tools/ssot/check.js）；
+# 照 tools/runtime/runtime.json 每個平台開一台機器跑 wei 的每一個 hook、ssot 的檢查（tools/ssot/check.js）、disegno 的檢查（tools/disegno/check.sh）；
 # 有一個平台不過，release 不動。都過了，看每個外掛跟現在的 release 比：
 #   - 有外掛的檔改了、version 也升了（或 release 上還沒有這個外掛）→ 把使用者用得到的檔（tools/release.sh 挑出）寫成 release 分支，就是發布；
 #     release 只放這一版，不留歷史。
@@ -33,15 +33,18 @@ jobs:
         shell: bash
         run: echo "list=$(node -p "JSON.stringify(require('./tools/runtime/runtime.json').platforms)")" >> "$GITHUB_OUTPUT"
 
-  # ssot 的程式（plugins/ssot/src/Ssot）：每個平台在自己的機器上編成直接能跑的一支（NativeAOT），打成 tar 交給打包（tar 才留得住執行權限）；
+  # ssot、disegno 的程式（plugins/<外掛>/src/）：每個平台在自己的機器上各編成直接能跑的一支（NativeAOT），打成 tar 交給打包（tar 才留得住執行權限）；
   # 原始碼沒改就用上次編好的
-  ssot:
-    name: ssot ${{ matrix.platform.name }}
+  programs:
+    name: ${{ matrix.program.name }} ${{ matrix.platform.name }}
     needs: platforms
     strategy:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.platforms.outputs.list) }}
+        program:
+          - { name: ssot, project: plugins/ssot/src/Ssot }
+          - { name: disegno, project: plugins/disegno/src/Disegno }
     runs-on: ${{ matrix.platform.runner }}
     steps:
       - uses: actions/checkout@v5
@@ -49,8 +52,8 @@ jobs:
       - id: cache
         uses: actions/cache@v4
         with:
-          path: ssot.tar.gz
-          key: ssot-${{ matrix.platform.name }}-${{ hashFiles('plugins/ssot/src/**') }}
+          path: ${{ matrix.program.name }}.tar.gz
+          key: ${{ matrix.program.name }}-${{ matrix.platform.name }}-${{ hashFiles(format('{0}/**', matrix.program.project)) }}
 
       - uses: actions/setup-dotnet@v4
         if: ${{ steps.cache.outputs.cache-hit != 'true' && !matrix.platform.container }}
@@ -63,35 +66,35 @@ jobs:
         shell: bash
         run: |
           export PATH="$PATH:/c/Program Files (x86)/Microsoft Visual Studio/Installer"
-          dotnet publish plugins/ssot/src/Ssot -c Release -r ${{ matrix.platform.rid }} -o "$RUNNER_TEMP/build"
-          mkdir -p "$RUNNER_TEMP/ssot" && cp "$RUNNER_TEMP/build/ssot.exe" "$RUNNER_TEMP/ssot/"
+          dotnet publish ${{ matrix.program.project }} -c Release -r ${{ matrix.platform.rid }} -o "$RUNNER_TEMP/build"
+          mkdir -p "$RUNNER_TEMP/program" && cp "$RUNNER_TEMP/build/${{ matrix.program.name }}.exe" "$RUNNER_TEMP/program/"
 
       - name: 編（macOS、Linux）
         if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.name != 'windows-x64' && !matrix.platform.container }}
         shell: bash
         run: |
           if [ "$(uname -s)" = Linux ]; then sudo apt-get install -y -qq clang zlib1g-dev > /dev/null; fi
-          dotnet publish plugins/ssot/src/Ssot -c Release -r ${{ matrix.platform.rid }} -o "$RUNNER_TEMP/build"
-          mkdir -p "$RUNNER_TEMP/ssot" && cp "$RUNNER_TEMP/build/ssot" "$RUNNER_TEMP/ssot/"
+          dotnet publish ${{ matrix.program.project }} -c Release -r ${{ matrix.platform.rid }} -o "$RUNNER_TEMP/build"
+          mkdir -p "$RUNNER_TEMP/program" && cp "$RUNNER_TEMP/build/${{ matrix.program.name }}" "$RUNNER_TEMP/program/"
 
       # Alpine（musl）用微軟的 .NET SDK Alpine 映像在容器裡編
       - name: 編（容器）
         if: ${{ steps.cache.outputs.cache-hit != 'true' && matrix.platform.container }}
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/ssot"
-          docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/ssot:/out" mcr.microsoft.com/dotnet/sdk:10.0-alpine sh -c \
-            'apk add -q clang build-base zlib-dev && dotnet publish /repo/plugins/ssot/src/Ssot -c Release -r ${{ matrix.platform.rid }} -o /tmp/build && cp /tmp/build/ssot /out/'
+          mkdir -p "$RUNNER_TEMP/program"
+          docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/program:/out" mcr.microsoft.com/dotnet/sdk:10.0-alpine sh -c \
+            'apk add -q clang build-base zlib-dev && dotnet publish /repo/${{ matrix.program.project }} -c Release -r ${{ matrix.platform.rid }} -o /tmp/build && cp /tmp/build/${{ matrix.program.name }} /out/'
 
       - name: 打成 tar
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         shell: bash
-        run: tar -czf ssot.tar.gz -C "$RUNNER_TEMP/ssot" .
+        run: tar -czf ${{ matrix.program.name }}.tar.gz -C "$RUNNER_TEMP/program" .
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ssot-${{ matrix.platform.name }}
-          path: ssot.tar.gz
+          name: ${{ matrix.program.name }}-${{ matrix.platform.name }}
+          path: ${{ matrix.program.name }}.tar.gz
           retention-days: 7
 
   test:
@@ -115,13 +118,24 @@ jobs:
         run: bash tools/ssot/model.sh plugins/ssot
 
       # 每個外掛的 tests/ 各跑一次：有 test_*.py 的用 Python 跑，有 .csproj 的用 dotnet 跑；一個失敗整個就失敗
+      # disegno 的測試測的是編好的程式：先編出這台機器的那一支
+      - name: 編 disegno
+        shell: bash
+        run: |
+          sudo apt-get install -y -qq clang zlib1g-dev > /dev/null
+          dotnet publish plugins/disegno/src/Disegno -c Release -r linux-x64 -o "$RUNNER_TEMP/disegno"
+          mkdir -p plugins/disegno/bin/linux-glibc-x64 && cp "$RUNNER_TEMP/disegno/disegno" plugins/disegno/bin/linux-glibc-x64/
+
       - name: 單元測試
         shell: bash
         run: |
           for plugin in plugins/*/; do
             [ -d "${plugin}tests" ] || continue
             echo "::group::${plugin}"
-            if ls "${plugin}tests"/test_*.py > /dev/null 2>&1; then
+            # 外掛裡有這台機器編好的程式（bin/<平台>/）：測試要啟動它，直接用這台的 Python 跑；其他的在容器裡跑
+            if ls "${plugin}tests"/test_*.py > /dev/null 2>&1 && ls -d "${plugin}"bin/*/ > /dev/null 2>&1; then
+              python3 -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
+            elif ls "${plugin}tests"/test_*.py > /dev/null 2>&1; then
               docker run --rm -v "$PWD:/repo" -w /repo python:3-alpine \
                 python -B -m unittest discover -s "${plugin}tests" -p 'test_*.py'
             fi
@@ -157,7 +171,7 @@ jobs:
   # git 也會留住 macOS、Linux 的 runtime/python 要的執行權限（GitHub 的成品上傳會弄丟）
   build:
     name: 打包
-    needs: [test, ssot]
+    needs: [test, programs]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -188,21 +202,28 @@ jobs:
           pattern: ssot-*
           path: ${{ runner.temp }}/ssot
 
-      # ssot 每個平台的程式：windows-x64 放 <外掛資料夾>/bin/ssot.exe（Claude Code 在 Windows 會找到它），其他放 <外掛資料夾>/bin/<平台名>/ssot（bin/ssot 選）
-      - name: 放進 ssot 的程式
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: disegno-*
+          path: ${{ runner.temp }}/disegno
+
+      # ssot、disegno 每個平台的程式：windows-x64 放 <外掛資料夾>/bin/<外掛>.exe（Claude Code 在 Windows 會找到它），其他放 <外掛資料夾>/bin/<平台名>/<外掛>（bin/<外掛> 選）
+      - name: 放進 ssot、disegno 的程式
         shell: bash
         run: |
-          for archive in "$RUNNER_TEMP"/ssot/ssot-*/ssot.tar.gz; do
-            name=$(basename "$(dirname "$archive")"); name=${name#ssot-}
-            case "$name" in
-              windows-x64) dest="$RUNNER_TEMP/release/plugins/ssot/bin" ;;
-              *) dest="$RUNNER_TEMP/release/plugins/ssot/bin/$name" ;;
-            esac
-            mkdir -p "$dest"
-            tar -xzf "$archive" -C "$dest"
-            echo "$name：$(du -sh "$dest" | cut -f1)"
+          for program in ssot disegno; do
+            for archive in "$RUNNER_TEMP"/$program/$program-*/$program.tar.gz; do
+              name=$(basename "$(dirname "$archive")"); name=${name#$program-}
+              case "$name" in
+                windows-x64) dest="$RUNNER_TEMP/release/plugins/$program/bin" ;;
+                *) dest="$RUNNER_TEMP/release/plugins/$program/bin/$name" ;;
+              esac
+              mkdir -p "$dest"
+              tar -xzf "$archive" -C "$dest"
+              echo "$program $name：$(du -sh "$dest" | cut -f1)"
+            done
+            echo "$program 合計：$(du -sh "$RUNNER_TEMP/release/plugins/$program" | cut -f1)"
           done
-          echo "ssot 合計：$(du -sh "$RUNNER_TEMP/release/plugins/ssot" | cut -f1)"
 
       - name: 放進 wei 自帶的 Python
         shell: bash
@@ -279,6 +300,19 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/release:/release" -w /repo "${{ matrix.platform.container }}" \
             sh -c 'apk add -q nodejs && node tools/ssot/check.js /release/plugins/ssot ${{ matrix.platform.name }}'
+
+      # disegno：這個平台的程式跑得起來、開對話時交得出指路
+      - name: 檢查 disegno
+        if: ${{ !matrix.platform.container }}
+        shell: bash
+        run: sh tools/disegno/check.sh "$RUNNER_TEMP/release/plugins/disegno" "${{ matrix.platform.name }}"
+
+      - name: 檢查 disegno（容器）
+        if: ${{ matrix.platform.container }}
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD:/repo" -v "$RUNNER_TEMP/release:/release" -w /repo "${{ matrix.platform.container }}" \
+            sh tools/disegno/check.sh /release/plugins/disegno "${{ matrix.platform.name }}"
 
   release:
     name: 發布

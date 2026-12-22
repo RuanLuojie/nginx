@@ -38,19 +38,19 @@ internal sealed class Hooks
             ["UserPromptSubmit"] = Said,
             ["PreToolUse"] = BeforeFile,
             ["PreCompact"] = Organize,
-            ["SessionEnd"] = Organize,
+            ["SessionEnd"] = End,
         };
     }
 
     /// <summary>
-    /// 處理一個 hook 事件；回要印給 Claude Code 的 JSON（沒有要交的是 null）；背景整理用的 claude 自己的對話（SSOT_INTERNAL=1）、沒有對話編號的不處理；
+    /// 處理一個 hook 事件；回要印給 Claude Code 的 JSON（沒有要交的是 null）；背景整理用的 claude 自己的對話（SSOT_INTERNAL=1）、沒有對話編號的、外掛已經移除的不處理；
     /// 拿著對話紀錄的鎖做，同時有好幾支 hook（例：一次讀好幾個檔）時一支做完下一支才讀、才寫，最多等 5 秒
     /// </summary>
     /// <param name="payload">Claude Code 交來的事件</param>
     public string? Handle(JsonObject payload)
     {
         var id = Json.Text(payload, "session_id");
-        var handled = (Environment.GetEnvironmentVariable("SSOT_INTERNAL") != "1") & (Session.SafeName(id).Length > 0);
+        var handled = (Environment.GetEnvironmentVariable("SSOT_INTERNAL") != "1") & (Session.SafeName(id).Length > 0) & !place.Removed;
         var name = Rule.Pick(handled, () => Json.Text(payload, "hook_event_name"), () => "");
         var handle = events.GetValueOrDefault(name, (_, _) => null);
         return Rule.Pick(events.ContainsKey(name), () => Store.Held(place, place.SessionsLock, 100, 50, () => handle(payload, id)), () => null);
@@ -60,6 +60,7 @@ internal sealed class Hooks
     string? Start(JsonObject payload, string id)
     {
         RemoveFormer();
+        new Siblings(place).Mark(id);
         var session = Session.Read(place, id);
         session.Project = Rule.First(session.Project, Json.Text(payload, "cwd"));
         Rule.Pick(Restarts.Contains(Json.Text(payload, "source")), session.Given.Clear, Rule.Nothing);
@@ -82,7 +83,7 @@ internal sealed class Hooks
     static string[] Files(string folder) => Edge.Guard(() => Directory.GetFiles(folder, "*.json"), []);
 
     /// <summary>
-    /// 清掉舊版的知識和資料：資料資料夾（名字是 ssot- 開頭的才算）裡除了這一版的 kb/ 都刪，再刪掉更早的版本用過的資料夾；
+    /// 清掉舊版的知識和資料：資料資料夾（名字是 ssot- 開頭的才算）裡除了這一版的 kb/ 和「有啟動」的紀錄都刪，再刪掉更早的版本用過的資料夾；
     /// 刪不掉的（被別的程式開著）下次開對話再刪
     /// </summary>
     void RemoveFormer()
@@ -91,19 +92,19 @@ internal sealed class Hooks
         var parent = Path.GetDirectoryName(Folder.Trimmed(place.Data)) + "";
         var entries = Edge.Guard(() => Directory.GetFileSystemEntries(place.Data), [])
             .Concat(FormerFolders.Where(_ => parent.Length > 0).Select(name => Path.Combine(parent, name)))
-            .Where(entry => ours & !Folder.Same(entry, place.Kb) & !Folder.Same(entry, place.Data));
-        foreach (var entry in entries)
+            .Where(entry => ours & !Folder.Same(entry, place.Kb) & !Folder.Same(entry, new Siblings(place).Marks) & !Folder.Same(entry, place.Data));
+        foreach (var entry in entries.Append(place.FormerWork))
             Delete(entry);
     }
 
-    /// <summary>使用者送出一句話：記下他自己打的字（貼上的、引用的不算），讀改檔時拿來查知識</summary>
+    /// <summary>使用者送出一句話：記下他自己打的字（貼上的、引用的不算），讀改檔時拿來查知識；同一個市集有外掛沒啟動就告訴使用者</summary>
     string? Said(JsonObject payload, string id)
     {
         var session = Session.Read(place, id);
         session.Prompt = Words.OwnWords(Json.Text(payload, "prompt"));
         session.Project = Rule.First(session.Project, Json.Text(payload, "cwd"));
         session.Write(place, id);
-        return null;
+        return new Siblings(place).Warn(id, Json.Text(payload, "cwd"));
     }
 
     /// <summary>
@@ -162,6 +163,13 @@ internal sealed class Hooks
             spawn(["organize", id]);
         }, Rule.Nothing);
         return null;
+    }
+
+    /// <summary>對話結束：拿掉「有啟動」的紀錄，在背景整理</summary>
+    string? End(JsonObject payload, string id)
+    {
+        new Siblings(place).Unmark(id);
+        return Organize(payload, id);
     }
 
     /// <summary>刪一個檔或資料夾；不存在、刪不掉就算了</summary>

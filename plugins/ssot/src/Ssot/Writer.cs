@@ -44,12 +44,11 @@ internal sealed partial class Writer(Place place)
     {
         var system = File.ReadAllText(Path.Combine(place.Text, "organize.md"), Encoding.UTF8);
         var schema = Json.Line(Json.Parse(File.ReadAllText(Path.Combine(place.Text, "organize.schema.json"), Encoding.UTF8))!);
-        Directory.CreateDirectory(place.Work);
         var command = Launch.GetValueOrDefault(Path.GetExtension(claude).ToLowerInvariant(), program => [program])(claude);
         var start = new ProcessStartInfo
         {
             FileName = command[0],
-            WorkingDirectory = place.Work,
+            WorkingDirectory = place.Plugin,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
