@@ -6,14 +6,13 @@
 
 | 外掛 | 做什麼 | 花額度嗎 |
 |---|---|---|
-| [ssot](plugins/ssot/README.md) | 知識庫：把你定下的事整理成知識，Claude 讀改檔前交給它 | 會：對話快被壓縮、結束時用 Sonnet 5.5 整理 |
-| [wei](plugins/wei/README.md) | 照作者的思維做事，每次回覆你之前先對撞 | 不會 |
+| [wei](plugins/wei/README.md) | 照作者的思維做事：新的功能先講會做成什麼、你同意了才動工，記住你定下的事 | 會：對話快被壓縮、結束時用 Sonnet 5.5 整理你定下的事 |
 | [disegno](plugins/disegno/README.md) | 做畫面照同一套範本，做出來不像 AI 做的 | 不會 |
 
 ## 需要什麼
 
-- 裝好、登入的 Claude Code；在終端機輸入 `claude --version` 看得到版本
-- 不用先裝 Python 或其他軟體，支援的系統見下表
+- 裝好、登入的 Claude Code，2.1.292 以上；在終端機輸入 `claude --version` 看版本
+- 不用先裝其他軟體，支援的系統見下表
 
 ### 支援的系統
 
@@ -30,31 +29,25 @@ macOS、32 位元的系統不能用。
 - Windows：設定 → 系統 → 關於 → 系統類型
 - Linux：終端機輸入 `uname -m`，`x86_64` 是 x64，`aarch64` 是 ARM64
 
-wei 裝好約佔 120 MB，不會動你電腦上原本的 Python；ssot 裝好約佔 115 MB（向量模型約 96 MB）；disegno 裝好約佔 15 MB。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
+wei 裝好約佔 120 MB（向量模型約 96 MB）；disegno 裝好約佔 15 MB。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
 
 ## 安裝
 
-在終端機依序輸入：
+要哪一個就在終端機輸入哪一行：
 
-1. 加入市集：
+```
+claude plugin install wei --marketplace RuanLuojie/nginx
+```
 
-   ```
-   claude plugin marketplace add RuanLuojie/nginx
-   ```
+```
+claude plugin install disegno --marketplace RuanLuojie/nginx
+```
 
-2. 裝要的外掛：
-
-   ```
-   claude plugin install wei@nginx
-   claude plugin install ssot@nginx
-   claude plugin install disegno@nginx
-   ```
-
-3. 開新的對話，或在對話裡輸入 `/reload-plugins`。
+再開新的對話，或在對話裡輸入 `/reload-plugins`。
 
 ## 關掉、打開、移除
 
-`名稱` 換成 `ssot`、`wei` 或 `disegno`：
+`名稱` 換成 `wei` 或 `disegno`：
 
 | 要做什麼 | 指令 |
 |---|---|
@@ -64,19 +57,20 @@ wei 裝好約佔 120 MB，不會動你電腦上原本的 Python；ssot 裝好約
 | 移除，資料一起刪 | `claude plugin uninstall 名稱@nginx` |
 | 移除，資料和程式檔一次清掉 | 在對話裡輸入 `/名稱:remove` |
 
-改完開新的對話才會生效。
+改完開新的對話才會生效。wei 記下的功能和知識在 `~/.claude/wei/`，只有 `/wei:remove` 會刪它，刪之前先把功能寫進每個專案的 `PLAN.md`。
 
-只移除其中幾個時，程式檔由 Claude Code 在 14 天後自動刪掉。
+只移除其中一個時，程式檔由 Claude Code 在 14 天後自動刪掉。
 
 全部都不用了，要刪得乾淨：
 
-1. 移除市集，三個外掛和它們的資料會一起刪掉：
+1. 裝了 wei 的，先在對話裡輸入 `/wei:remove`。
+2. 移除市集，剩下的外掛和它的資料會一起刪掉：
 
    ```
    claude plugin marketplace remove nginx
    ```
 
-2. 關掉所有對話，刪掉留下的程式檔（一個外掛都沒裝時，Claude Code 不會自動刪）：
+3. 關掉所有對話，刪掉留下的程式檔（一個外掛都沒裝時，Claude Code 不會自動刪）：
 
    Windows（PowerShell）：
 
@@ -90,23 +84,22 @@ wei 裝好約佔 120 MB，不會動你電腦上原本的 Python；ssot 裝好約
    rm -rf ~/.claude/plugins/cache/nginx
    ```
 
-移除後還留著的只有一樣：用過 wei 的專案裡的 `private/.git`。那是 wei 替你留的修改紀錄，不會跟著刪；不要的話，自己刪掉那個資料夾。
-
 ## 更新
 
-要做兩步：
+打開自動更新，之後有新版 Claude Code 會自己裝：
 
-1. 更新市集清單：
+1. 在終端機輸入 `claude` 開一段對話，輸入 `/plugin`。
+2. 切到 Marketplaces，選 nginx，打開自動更新。
 
-   ```
-   claude plugin marketplace update nginx
-   ```
+不開自動更新，每次在終端機輸入這兩行：
 
-2. 更新外掛：
+```
+claude plugin marketplace update nginx
+```
 
-   ```
-   claude plugin update 名稱@nginx
-   ```
+```
+claude plugin update 名稱@nginx
+```
 
 開新的對話才會用新版。不要用移除再重裝代替更新，移除會刪掉資料。
 
@@ -123,4 +116,4 @@ wei 裝好約佔 120 MB，不會動你電腦上原本的 Python；ssot 裝好約
 ## 授權
 
 - nginx 和每個外掛：MIT，© 2026 RuanLuojie（[LICENSE](LICENSE)）
-- ssot 帶的向量模型 bge-small-zh-v1.5：MIT，© BAAI
+- wei 帶的向量模型 bge-small-zh-v1.5：MIT，© BAAI

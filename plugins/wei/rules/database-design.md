@@ -1,9 +1,14 @@
 資料庫設計：所有東西都靠資料庫運作，判斷、規則、動作、設定、什麼時候做什麼都放在資料庫；沒有程式，直接寫 SQL 也做得完，結果跟從畫面操作一樣；之後多一種東西、多一種讀法，只加一個 `type` 值或在 `vw_` 加一欄，不改表
 
 * 照 Postgres 寫；`vw_` 是 view（存在資料庫裡的查詢），schema 是一庫裡照主題分開的區，Row-Level Security 是資料庫照每一列決定誰看得到
-* 判斷和加工資料寫在 `vw_`，因為多一支程式也要用同一個判斷；程式讀資料只查 `vw_`，寫資料才寫表
-* 寫進一列之後接著要發生的事（例：新人標成辦好，就產生密碼、排歡迎信），由資料庫自己做完：表上的觸發器（寫入時資料庫自己執行）決定什麼時候做，要做的事寫在它呼叫的函式裡；因為寫在程式裡的話，程式沒開、或有人直接寫 SQL 時，只多了一列，後面的事都沒發生
-* 不能寫進去的（例：名稱重複、結束早於開始）由資料庫擋：用限制（例：唯一限制、CHECK），限制寫不出來的用觸發器的函式擋，函式回的錯誤訊息寫成要給使用者看的字
+* 判斷、計算、挑選、加工資料都寫在 SQL：讀的寫在 `vw_`，寫的寫在觸發器的函式，因為多一支程式也要用同一個判斷；程式讀資料只查 `vw_`，寫資料才寫表
+* 寫進一列之後接著要發生的事（例：新人標成辦好，就產生密碼、排歡迎信），由資料庫自己做完：表上的觸發器（寫入時資料庫自己執行）決定什麼時候做，要做的事從頭到尾寫在它呼叫的那一支函式裡；因為寫在程式裡的話，程式沒開、或有人直接寫 SQL 時，只多了一列，後面的事都沒發生
+* 不能寫進去的由資料庫擋，回的字就是要給使用者看的字：
+  * 一張表一支擋的函式，由表上的觸發器呼叫，不由程式呼叫，因為直接寫 SQL 也要擋得到
+  * 函式把每個原因（例：沒填、太長、不是規定的那幾個選項、結束早於開始）一次查完再一起回，一個原因一行：每查到一個就 `reasons := array_append(reasons, '名稱要 1–50 個字');`，最後 `RAISE EXCEPTION '%', array_to_string(reasons, E'\n');`；沒填的（NULL）比大小不會成立，所以每個條件連沒填一起查（例：`price IS NULL OR price NOT BETWEEN 1 AND 1000000`）
+  * 只看一列的在寫入前觸發；好幾列才算一件事的（例：一筆訂單和它的每一項）用 `CREATE CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED`，整批寫完才查
+  * 不能重複的加唯一索引，字寫在那個索引的 `COMMENT`；函式一樣查有沒有重複，用 `obj_description('<索引>'::regclass, 'pg_class')` 拿那個字；索引留著擋兩個人同時寫，因為這時函式看不到對方那一筆
+  * 使用者填的欄不加 `NOT NULL`，文字用 `text`，沒填、太長都在函式裡擋；因為 `varchar(n)` 比函式先擋，回的不是給使用者看的字，加了 `NOT NULL`，產生的型別放不下沒填的值
 * 程式（不管用什麼語言、什麼工具做，例：網站、桌面軟體、AI、排程、流程工具）只做兩種事：
   * 畫面：把使用者輸入的資料寫進資料庫，把 `vw_` 的結果顯示出來
   * 資料庫做不到的動作（例：寄信、改電腦的設定）：做完把結果寫回資料庫；做什麼、什麼時候做由資料庫排好（例：一封要寄的信、每天 3:00 要跑的檢查），程式自己從 `vw_` 讀來做，不由另一支程式叫它做；事情寫進來時資料庫用 `NOTIFY` 叫醒程式，沒收到通知也定時自己查（例：每 60 秒），所以程式停了，事情照樣排著，程式回來就接著做
@@ -20,17 +25,17 @@
   * 時限比程式呼叫對方的等待上限還長：程式等對方超過等待上限就放棄、不寫結果，所以過了時限還沒有結果的，就不會還有程式在做
   * 過了時限還沒有 `result` 的，由 `vw_` 算成卡住；程式定時查 `vw_` 裡卡住的，寫第幾次加一的 `start` 重做，靠唯一限制只讓一支搶到；送的是同一個編號，上一次其實做成了的，對方回「做過了」，就寫一列做成的 `result`
   * 有 `result` 的就不再重做；這件事算不算做完，由 `vw_` 看有沒有做成的 `result` 算
-* 誰看得到哪幾列用 Row-Level Security，不靠每支查詢自己比對，因為總會有一支查詢忘了比對：
-  * 表上有 `account_id` 欄（整數，排在 `created_at` 前面），存看得到這一列的帳號編號；空的是每個人都看得到的列（例：分類選單）
-  * 表檔寫 `ALTER TABLE <表> ENABLE ROW LEVEL SECURITY;` 和 `CREATE POLICY see ON <表> USING (account_id IS NULL OR account_id = NULLIF(current_setting('app.account_id', true), '')::int);`；政策不寫 `FOR`，讀、寫、改、刪都照同一個條件
-  * 程式每次開連線都執行 `SELECT set_config('app.account_id', <登入的人的編號>, false)`，連線池會重用連線，所以每次開都重寫；沒登入的（例：背景工作）寫空字串，只看得到 `account_id` 是空的列
-  * 某種角色（例：店長）要讀寫整張表的：角色存在帳號那一列；程式每次開連線，也執行 `SELECT set_config('app.role', <登入的人的角色>, false)`，沒登入的寫空字串；那張表多一條政策 `CREATE POLICY role ON <表> USING (current_setting('app.role', true) = '<角色>');`，那個角色讀、寫、改、刪整張表都照它，其他人照上一條；每個人都讀得到、只有那個角色寫得到的表（例：商品），see 那條改成 `CREATE POLICY see ON <表> FOR SELECT USING (true);`，寫、改、刪只照 role 那條
+* 誰看得到、改得到哪幾列用 Row-Level Security，不靠每支查詢自己比對，因為總會有一支查詢忘了比對；這次要寫進去的表、這次的畫面只給某個人看的表，還沒有就這次加上，連同程式開連線時的 `set_config`：
+  * 表上有 `account_id` 欄（整數，排在 `created_at` 前面），存這一列是哪個帳號的；不是哪一個帳號的留空（例：分類選單）
+  * 表檔寫 `ALTER TABLE <表> ENABLE ROW LEVEL SECURITY;` 和政策（`CREATE POLICY`）；誰看得到、誰改得到哪幾列，照那個專案的 PLAN 寫；政策裡登入的人的編號寫 `NULLIF(current_setting('app.account_id', true), '')::int`
+  * 程式每次開連線都執行 `SELECT set_config('app.account_id', <登入的人的編號>, false)`，連線池會重用連線，所以每次開都重寫；沒登入的（例：背景工作）寫空字串
+  * 某種角色（例：店長）要讀寫整張表的：角色存在帳號那一列；程式每次開連線，也執行 `SELECT set_config('app.role', <登入的人的角色>, false)`，沒登入的寫空字串；那張表寫一條政策 `CREATE POLICY role ON <表> USING (current_setting('app.role', true) = '<角色>');`，那個角色讀、寫、改、刪整張表都照它
 * 程式連線的帳號不能是表的擁有者或 superuser，因為它們會略過 Row-Level Security；表的擁有者另開一個帳號；備份、還原整個庫（pg_dump、pg_restore）要讀寫每一列，用擁有者帳號
 * view 建成 `security_invoker`（`CREATE VIEW vw_<主題> WITH (security_invoker = true) AS …`），不然 view 照建立者的權限讀，限制一樣被略過；所以程式帳號要有底層表的讀取權限，列由 Row-Level Security 擋；寫入權限只給程式要寫的表，連同它呼叫的函式會寫到的表
 * 用別的主題的資料，讀它的 `vw_`，程式和函式都不直接查、寫它的表，因為它的表之後會改；要別的主題做事，呼叫它開出來的資料庫函式（例：資安呼叫 mail 的函式排一封信，mail 負責寄）；函式照呼叫的人的權限跑（不加 `SECURITY DEFINER`），Row-Level Security 一樣擋
 * 用別的產品（另一庫）的資料：在 `databases/<庫>/servers/` 建連到那一庫的入口，在 `databases/<庫>/schemas/<主題>/foreign_tables/` 建外部表
 * 資料庫結構那一格裡，一樣東西一個檔，檔名就是它的名字，照下面的層放：
-  * `init.sql`：唯一的入口，只寫執行順序；在這個資料夾用 superuser 跑 `psql -f init.sql`；第一行寫 `SET check_function_bodies = false;`，函式用到的表、view 還沒建也建得起來；每個檔用 `\i <相對路徑>` 帶進來，建好庫之後用 `\c <庫>` 切過去；順序是帳號 → 庫 → 擴充 → schema → 連到別庫的入口 → 函式 → 表 → 外部表 → view → 建好就要有的資料（`seed/`）；一支 view 用到另一支 view，被用到的排前面
+  * `init.sql`：唯一的入口，只寫執行順序；在這個資料夾用 superuser 跑 `psql -f init.sql`；每個檔用 `\i <相對路徑>` 帶進來，建好庫之後用 `\c <庫>` 切過去；每個 `\c` 的下一行寫 `SET check_function_bodies = false;`，函式用到的表、view 還沒建也建得起來，切庫會換一條連線，寫在前面的不算；順序是帳號 → 庫 → 擴充 → schema → 連到別庫的入口 → 函式 → 表 → 外部表 → view → 建好就要有的資料（`seed/`）；一支 view 用到另一支 view，被用到的排前面
   * `roles/<帳號>.sql`：登入帳號，整台伺服器共用，不屬於任何一庫；密碼不寫在檔裡，跑的時候用 psql 變數帶入（`psql -v 名稱=值`，檔裡寫 `:'名稱'`）
   * `databases/<庫>/<庫>.sql`：這一庫本身（例：建庫、擁有者）
   * `databases/<庫>/extensions/<擴充>.sql`：這一庫裝的擴充
@@ -38,7 +43,7 @@
   * `databases/<庫>/schemas/<主題>/<主題>.sql`：這個主題的 schema 本身
   * `databases/<庫>/schemas/<主題>/tables/<表>.sql`：表，連同它的索引、唯一限制、觸發器、`COMMENT`、Row-Level Security、開給程式帳號的權限
   * `databases/<庫>/schemas/<主題>/views/vw_<主題>.sql`：view，連同它的 `COMMENT`、開給程式帳號的權限
-  * `databases/<庫>/schemas/<主題>/functions/<函式>.sql`：開給別的主題呼叫的函式，或這個主題自己的觸發器函式
+  * `databases/<庫>/schemas/<主題>/functions/<函式>.sql`：觸發器的函式、開給別的主題呼叫的函式、兩個以上的地方在用的函式；只有一個地方在用的不另開，直接寫在用它的那一支裡
   * `databases/<庫>/schemas/<主題>/foreign_tables/<表>.sql`：外部表，檔裡寫本體在哪一庫
   * `databases/<庫>/schemas/<主題>/seed/<表>.sql`：建好就要有的資料列，檔名對到它寫進的那一張表
 * 改結構：先改資料庫，再改檔、重新產生模型（程式裡對應表和 view 的類別，例：C# 的 EF Core 模型；由工具從資料庫產生，不手改）

@@ -1,52 +1,35 @@
 {
-  "description": "wei：開對話時把風格範例資料夾的位置和 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份）；使用者送出一句話時記下這句話，這段對話還沒拿到這一版的規則（開著的對話換上新版）就在這時交；Claude 用 Write 寫好草稿、存好 PLAN.md 時，程式寫好材料，提醒 Claude 自己撞（不開子 AI）；這句話還沒撞過就要結束回覆時，擋下要它先寫草稿；有檢查沒做完、版本紀錄沒留成、同市集的外掛沒啟動，而回覆沒有告訴使用者時，擋下要它補上；這段對話還沒讀過、寫過那個專案的 PLAN 就不讓它改檔；分成 public、private 兩格的專案，機密那邊的東西不讓它寫進 public；只有使用者打 /wei:style 時才放行寫入、刪除風格資料夾，碰到風格資料夾後重新產生一覽頁",
+  "description": "wei：開對話時把 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份），開著的對話換上新版時在下一句話交；使用者送出一句話時記下這句話，講給他看過、還沒確定的功能叫 Claude 看這句話是不是同意，請背景替 private 留一版；Claude 讀檔、改檔之前交出跟使用者那句話最像的幾條知識；沒查過這個專案的 PLAN、有功能還沒定就不讓它改檔，這一輪動過程式就不讓它改 PLAN；動檔之前記下每個檔的樣子，這一輪動過的檔拿規則去比，使用者講過的規則不合就退回，其他的把那幾句交給 Claude 對；跑了收不回來的指令、要問使用者的話，做之前先交一次管它的規則；存好草稿時寫好材料，提醒 Claude 自己撞（不開子 AI）；還沒撞過、存進 PLAN 的還沒講給使用者看、該告訴他的事還沒講，就擋下結束回覆；只有使用者打 /wei:style 時才放行寫入、刪除風格資料夾；對話快被壓縮、對話結束時在背景整理知識",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "hook",
               "0"
             ],
-            "timeout": 10
+            "timeout": 15
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "hook",
               "1"
             ],
-            "timeout": 10
+            "timeout": 15
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "hook",
               "2"
             ],
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
-            "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
-              "3"
-            ],
-            "timeout": 10
+            "timeout": 15
           }
         ]
       }
@@ -56,72 +39,37 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "hook",
               "0"
             ],
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "hook",
               "1"
             ],
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
+              "hook",
               "2"
             ],
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
-              "3"
-            ],
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
-            "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py",
-              "private"
-            ],
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
-            "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
+              "hook",
+              "said"
             ],
             "timeout": 5
           }
@@ -130,15 +78,14 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$|^Read$",
+        "matcher": "^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$|^Read$|^AskUserQuestion$|^mcp__.*wei__(plan|knowledge)_[a-z]+$",
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
+              "hook",
+              "tool"
             ],
             "timeout": 30
           }
@@ -147,17 +94,47 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$",
+        "matcher": "^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$|^mcp__.*wei__plan_[a-z]+$",
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
+              "hook",
+              "tool"
             ],
             "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^Bash$|^PowerShell$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "tool"
+            ],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "talk"
+            ],
+            "timeout": 10
           }
         ]
       }
@@ -167,13 +144,27 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/runtime/python",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
             "args": [
-              "-I",
-              "-B",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/wei.py"
+              "hook",
+              "talk"
             ],
             "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "talk"
+            ],
+            "timeout": 10
           }
         ]
       }

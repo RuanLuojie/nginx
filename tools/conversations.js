@@ -1,10 +1,10 @@
-// 這台電腦上實際開著的每一段對話，換到現在裝著的這一版外掛之後，進來的第一則訊息有沒有拿到規則、private 有沒有留版。
-// 用法：node tools/conversations.js [要發布的那一份候選的提交]（只讀 Claude Code 自己的紀錄和 private 的 git 紀錄，不改任何東西、不送訊息）
+// 這台電腦上實際開著的每一段對話，換到現在裝著的這一版外掛之後，進來的第一則訊息有沒有拿到規則。
+// 用法：node tools/conversations.js [要發布的那一份候選的提交]（只讀 Claude Code 自己的紀錄，不改任何東西、不送訊息）
 // 給了提交（發布前 tools/prepush.sh 會給）：這台裝著的每個外掛都要是從那一份裝的，不是就不算確認過。
 // 一段對話什麼時候換到這一版：Claude Code 在外掛資料夾的 .in_use/<行程編號> 記的時間（對話閒下來才換，正在跑的那一輪照舊版跑完）；
 // 行程一開起來就是這一版的（重開、新開的對話），從行程開始的時間算，開對話時交的規則才算得到。
-// 每段一行：對話｜換到這一版的時間｜之後第一則訊息（時間、誰送的）｜規則｜private。
-// 算確認過（結束碼 0）：沒有一段是「沒到」「沒留」，而且三種都至少看到一段：使用者打字的、別的對話傳來的、分兩格的專案留了版的；缺哪一種會列出來。
+// 每段一行：對話｜換到這一版的時間｜之後第一則訊息（時間、誰送的）｜規則。
+// 算確認過（結束碼 0）：沒有一段是「沒到」，而且兩種都至少看到一段：使用者打字的、別的對話傳來的；缺哪一種會列出來。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -22,7 +22,7 @@ const plugins = market.plugins.map(({ name }) => {
   const [{ installPath, version, gitCommitSha }] = installed[`${name}@${market.name}`];
   const hooks = JSON.parse(fs.readFileSync(path.join(installPath, 'hooks', 'hooks.json'), 'utf8')).hooks;
   const running = JSON.parse(fs.readFileSync(path.join(installPath, 'text', 'running.json'), 'utf8')).dir;
-  // 交規則的 hook：最後一個參數是第幾份（數字）；別的 hook（例：管 private 版本紀錄的）不交規則
+  // 交規則的 hook：最後一個參數是第幾份（數字）；別的 hook 不交規則
   const parts = hooks.UserPromptSubmit.flatMap(group => group.hooks).filter(hook => /^\d+$/.test(hook.args[hook.args.length - 1])).length;
   return { name, installPath, version, gitCommitSha, parts, marks: path.join(home, 'plugins', 'data', `${name}-${market.name}`, running) };
 });
@@ -118,41 +118,26 @@ function rules(session, given) {
   return { ok: true, text: `到了（${files.length} 條規則都在）` };
 }
 
-// private 留版了沒：對話開在分兩格的專案裡才看；那一則訊息之後有新的一版，或沒有還沒留的變動
-function kept(message) {
-  // 那一則訊息當時所在的資料夾，一路往上找（對話做事時會換到專案裡面的資料夾，例：private/research/<題目>）
-  const above = folder => (path.dirname(folder) === folder ? [folder] : [folder, ...above(path.dirname(folder))]);
-  const project = above(message.cwd || '/').find(folder => fs.existsSync(path.join(folder, 'public')) && fs.existsSync(path.join(folder, 'private')));
-  if (!project) return { ok: true, text: '這個專案沒有分兩格' };
-  const git = (...words) => { try { return execFileSync('git', ['-C', path.join(project, 'private'), ...words], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
-  const last = Number(git('log', '-1', '--format=%ct')) * 1000;
-  if (!last) return { ok: false, text: '沒留（private 沒有版本紀錄）' };
-  if (last >= message.time - 2000) return { ok: true, kept: true, text: `留了（${clock(last)}）` };
-  if (git('status', '--porcelain') === '') return { ok: true, text: `沒有變動，上一版 ${clock(last)}` };
-  return { ok: false, text: `沒留（上一版 ${clock(last)}，之後有變動）` };
-}
-
 (() => {
   const rows = [];
   const seen = new Set();
   for (const { pid, session } of conversations()) {
     const times = plugins.map(plugin => loaded(plugin, pid));
     const since = Math.max(...times);
-    if (times.includes(0)) { rows.push([session.slice(0, 8), '還沒換到這一版', '', '', '', true]); continue; }
+    if (times.includes(0)) { rows.push([session.slice(0, 8), '還沒換到這一版', '', '', true]); continue; }
     const { message, given } = after(session, since);
-    if (!message) { rows.push([session.slice(0, 8), clock(since), '還沒有訊息進來', '', '', true]); continue; }
-    const [rule, history] = [rules(session, given), kept(message)];
+    if (!message) { rows.push([session.slice(0, 8), clock(since), '還沒有訊息進來', '', true]); continue; }
+    const rule = rules(session, given);
     if (rule.ok) seen.add(message.from);
-    if (history.kept) seen.add('分兩格的專案留了版');
-    rows.push([session.slice(0, 8), clock(since), `${clock(message.time)} ${message.from}`, rule.text, history.text, rule.ok && history.ok]);
+    rows.push([session.slice(0, 8), clock(since), `${clock(message.time)} ${message.from}`, rule.text, rule.ok]);
   }
   console.log(`這一版：${plugins.map(plugin => `${plugin.name} ${plugin.version}`).join('、')}`);
-  console.log('對話｜換到這一版｜之後第一則訊息｜規則｜private');
-  rows.forEach(row => console.log(row.slice(0, 5).join('｜')));
-  const unseen = ['使用者打字', '別的對話傳來', '分兩格的專案留了版'].filter(kind => !seen.has(kind));
+  console.log('對話｜換到這一版｜之後第一則訊息｜規則');
+  rows.forEach(row => console.log(row.slice(0, 4).join('｜')));
+  const unseen = ['使用者打字', '別的對話傳來'].filter(kind => !seen.has(kind));
   if (unseen.length) console.log(`還沒看到：${unseen.join('、')}`);
   const wanted = process.argv[2];
   const others = plugins.filter(plugin => wanted && plugin.gitCommitSha !== wanted);
   if (others.length) console.log(`這台裝的不是要發布的那一份（${wanted}）：${others.map(plugin => `${plugin.name} 是從 ${plugin.gitCommitSha} 裝的`).join('、')}`);
-  process.exit(rows.every(row => row[5]) && !unseen.length && !others.length ? 0 : 1);
+  process.exit(rows.every(row => row[4]) && !unseen.length && !others.length ? 0 : 1);
 })();

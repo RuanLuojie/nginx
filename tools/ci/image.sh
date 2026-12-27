@@ -13,7 +13,7 @@ cd "$(dirname "$0")/../.."
 spec=tools/ci/dotnet.json
 version() { node -p "require('./$spec').version"; }
 sdk() { echo "mcr.microsoft.com/dotnet/sdk:$(version)-$(node -p "require('./$spec')['$1']")"; }
-name() { echo "nginx-test:$(cat tools/ci/Dockerfile "$spec" plugins/ssot/src/Ssot/Ssot.csproj plugins/ssot/tests/Tests.csproj plugins/disegno/src/Disegno/Disegno.csproj | tr -d '\r' | sha256sum | cut -c1-12)"; }
+name() { echo "nginx-test:$(cat tools/ci/Dockerfile "$spec" plugins/wei/src/Wei/Wei.csproj plugins/wei/tests/Tests.csproj plugins/disegno/src/Disegno/Disegno.csproj | tr -d '\r' | sha256sum | cut -c1-12)"; }
 build() { docker build -t "$(name)" --build-arg "SDK_IMAGE=$(sdk ubuntu)" --build-arg "DOTNET_VERSION=$(version)" -f tools/ci/Dockerfile .; }
 pin() { printf '{"sdk": {"version": "%s", "rollForward": "disable"}}\n' "$(version)" > global.json; }
 case "${1:-}" in

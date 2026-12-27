@@ -13,17 +13,17 @@ RUN apt-get update -qq \
  && apt-get install -y -qq clang zlib1g-dev python3 nodejs \
  && rm -rf /var/lib/apt/lists/*
 
-COPY plugins/ssot/src/Ssot/Ssot.csproj /warm/plugins/ssot/src/Ssot/
-COPY plugins/ssot/tests/Tests.csproj /warm/plugins/ssot/tests/
+COPY plugins/wei/src/Wei/Wei.csproj /warm/plugins/wei/src/Wei/
+COPY plugins/wei/tests/Tests.csproj /warm/plugins/wei/tests/
 COPY plugins/disegno/src/Disegno/Disegno.csproj /warm/plugins/disegno/src/Disegno/
 
-RUN for project in plugins/ssot/src/Ssot plugins/disegno/src/Disegno plugins/ssot/tests; do \
+RUN for project in plugins/wei/src/Wei plugins/disegno/src/Disegno plugins/wei/tests; do \
       echo 'System.Console.WriteLine(1);' > "/warm/$project/Program.cs" || exit 1; \
     done \
- && dotnet publish /warm/plugins/ssot/src/Ssot -c Release -r linux-x64 -o /tmp/warm/ssot \
+ && dotnet publish /warm/plugins/wei/src/Wei -c Release -r linux-x64 -o /tmp/warm/wei \
  && dotnet publish /warm/plugins/disegno/src/Disegno -c Release -r linux-x64 -o /tmp/warm/disegno \
- && dotnet build /warm/plugins/ssot/tests -c Release \
- && /tmp/warm/ssot/ssot && /tmp/warm/disegno/disegno \
+ && dotnet build /warm/plugins/wei/tests -c Release \
+ && /tmp/warm/wei/wei && /tmp/warm/disegno/disegno \
  && rm -rf /warm /tmp/warm
 
 # 映像裡的 .NET 要是 dotnet.json 寫的那一版：version 和 sha256 對不上，在這裡就失敗

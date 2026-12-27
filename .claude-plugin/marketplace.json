@@ -13,7 +13,7 @@
     {
       "name": "wei",
       "source": "./plugins/wei",
-      "description": "wei：讓 Claude 照作者的思維做事；每次回覆你之前，Claude 先站在不同的人的位置挑問題（對撞）。不開子 AI，不另外花額度。"
+      "description": "wei：讓 Claude 照作者的思維做事：新的功能先講會做成什麼、你同意了才動工；記住你定下的事，用到時交給 Claude（在背景用 Sonnet 5.5 整理）；每次回覆你之前先挑過一遍問題。"
     },
     {
       "name": "disegno",
