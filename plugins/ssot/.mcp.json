@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "ssot-knowledge": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/ssot",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

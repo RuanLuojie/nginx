@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "ops": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "op": { "type": "string", "enum": ["new", "edit", "remove"] },
+          "id": { "type": "integer" },
+          "project": { "type": "string" },
+          "name": { "type": "string" },
+          "purpose": { "type": "string" },
+          "lines": { "type": "array", "items": { "type": "string" } },
+          "add": { "type": "array", "items": { "type": "string" } },
+          "change": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": { "from": { "type": "string" }, "to": { "type": "string" } },
+              "required": ["from", "to"]
+            }
+          },
+          "delete": { "type": "array", "items": { "type": "string" } },
+          "distinct": { "type": "array", "items": { "type": "integer" } }
+        },
+        "required": ["op"]
+      }
+    }
+  },
+  "required": ["ops"]
+}

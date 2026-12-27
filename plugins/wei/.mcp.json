@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "wei": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

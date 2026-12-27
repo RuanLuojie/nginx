@@ -1,0 +1,173 @@
+{
+  "description": "wei：開對話時把 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份），開著的對話換上新版時在下一句話交；使用者送出一句話時記下這句話，講給他看過、還沒確定的功能叫 Claude 看這句話是不是同意，請背景替 private 留一版；Claude 讀檔、改檔之前交出跟使用者那句話最像的幾條知識；沒查過這個專案的 PLAN、有功能還沒定就不讓它改檔，這一輪動過程式就不讓它改 PLAN；動檔之前記下每個檔的樣子，這一輪動過的檔拿規則去比，使用者講過的規則不合就退回，其他的把那幾句交給 Claude 對；跑了收不回來的指令、要問使用者的話，做之前先交一次管它的規則；存好草稿時寫好材料，提醒 Claude 自己撞（不開子 AI）；還沒撞過、存進 PLAN 的還沒講給使用者看、該告訴他的事還沒講，就擋下結束回覆；只有使用者打 /wei:style 時才放行寫入、刪除風格資料夾；對話快被壓縮、對話結束時在背景整理知識",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "0"
+            ],
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "1"
+            ],
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "2"
+            ],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "0"
+            ],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "1"
+            ],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "2"
+            ],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "said"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$|^Read$|^AskUserQuestion$|^mcp__.*wei__(plan|knowledge)_[a-z]+$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "tool"
+            ],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^Write$|^Edit$|^MultiEdit$|^NotebookEdit$|^Bash$|^PowerShell$|^mcp__.*wei__plan_[a-z]+$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "tool"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^Bash$|^PowerShell$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "tool"
+            ],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "talk"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "talk"
+            ],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/wei",
+            "args": [
+              "hook",
+              "talk"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
