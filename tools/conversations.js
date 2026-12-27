@@ -3,6 +3,7 @@
 // 給了提交（發布前 tools/prepush.sh 會給）：這台裝著的每個外掛都要是從那一份裝的，不是就不算確認過。
 // 一段對話什麼時候換到這一版：Claude Code 在外掛資料夾的 .in_use/<行程編號> 記的時間（對話閒下來才換，正在跑的那一輪照舊版跑完）；
 // 行程一開起來就是這一版的（重開、新開的對話），從行程開始的時間算，開對話時交的規則才算得到。
+// 停用的外掛不用換到這一版、不用交規則。
 // 每段一行：對話｜換到這一版的時間｜之後第一則訊息（時間、誰送的）｜規則。
 // 算確認過（結束碼 0）：沒有一段是「沒到」，而且兩種都至少看到一段：使用者打字的、別的對話傳來的；缺哪一種會列出來。
 const fs = require('fs');
@@ -26,6 +27,10 @@ const plugins = market.plugins.map(({ name }) => {
   const parts = hooks.UserPromptSubmit.flatMap(group => group.hooks).filter(hook => /^\d+$/.test(hook.args[hook.args.length - 1])).length;
   return { name, installPath, version, gitCommitSha, parts, marks: path.join(home, 'plugins', 'data', `${name}-${market.name}`, running) };
 });
+
+// 停用的外掛對話不會載入，只看有啟用的；它裝的是不是要發布的那一份還是要看
+const enabled = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).enabledPlugins || {};
+const used = plugins.filter(({ name }) => enabled[`${name}@${market.name}`] !== false);
 
 // 這個行程從什麼時候起用這個外掛的這一版；還沒用到是 0。
 // .in_use/<行程編號> 的內容有行程開始的時間（procStartFt，Windows 的時間格式）：別的版本的資料夾裡有同一個行程，就是中途換過來的，從這個檔的時間算；沒有就從行程開始算
@@ -106,7 +111,7 @@ function after(session, since) {
 
 // 規則到了沒：每個外掛的紀錄都寫著這一版，而且 wei 這一版的每一條規則，原文都在 Claude 讀得到的字裡
 function rules(session, given) {
-  const unmarked = plugins.flatMap(plugin => Array.from({ length: plugin.parts }, (_, part) => path.join(plugin.marks, session + (part ? '.' + part : '')))
+  const unmarked = used.flatMap(plugin => Array.from({ length: plugin.parts }, (_, part) => path.join(plugin.marks, session + (part ? '.' + part : '')))
     .filter(mark => read(mark) !== plugin.version).map(() => plugin.name));
   const plain = text => String(text).replace(/\r\n/g, '\n').trim();
   const reachable = given.map(plain).join('\n');
@@ -122,7 +127,7 @@ function rules(session, given) {
   const rows = [];
   const seen = new Set();
   for (const { pid, session } of conversations()) {
-    const times = plugins.map(plugin => loaded(plugin, pid));
+    const times = used.map(plugin => loaded(plugin, pid));
     const since = Math.max(...times);
     if (times.includes(0)) { rows.push([session.slice(0, 8), '還沒換到這一版', '', '', true]); continue; }
     const { message, given } = after(session, since);
@@ -131,7 +136,7 @@ function rules(session, given) {
     if (rule.ok) seen.add(message.from);
     rows.push([session.slice(0, 8), clock(since), `${clock(message.time)} ${message.from}`, rule.text, rule.ok]);
   }
-  console.log(`這一版：${plugins.map(plugin => `${plugin.name} ${plugin.version}`).join('、')}`);
+  console.log(`這一版：${plugins.map(plugin => `${plugin.name} ${plugin.version}${used.includes(plugin) ? '' : '（停用）'}`).join('、')}`);
   console.log('對話｜換到這一版｜之後第一則訊息｜規則');
   rows.forEach(row => console.log(row.slice(0, 4).join('｜')));
   const unseen = ['使用者打字', '別的對話傳來'].filter(kind => !seen.has(kind));
