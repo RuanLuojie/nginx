@@ -38,12 +38,12 @@ step() {
 # 這次會 commit 的內容（git add . 之後的樣子），不動真的暫存區；只拿一次，下面每一樣檢查看的都是同一份
 snapshot() { ( cp "$(git rev-parse --git-path index)" "$out/index" && GIT_INDEX_FILE="$out/index" && export GIT_INDEX_FILE && git add -A 2> /dev/null && git write-tree ); }
 tree=$(snapshot) || { echo "[推之前] 拿不到這次會 commit 的內容"; exit 1; }
-# 把那份內容送進映像，在裡面跑 tools/test.sh。Git Bash 會把 /repo 這種路徑改成 Windows 路徑，交給 docker 的時候關掉
+# 把那份內容送進映像，在裡面跑 tools/test.sh；自動建置是 clone 下來的，所以一樣要有 .git（認專案時會看）。Git Bash 會把 /repo 這種路徑改成 Windows 路徑，交給 docker 的時候關掉
 repo=$(pwd -W 2>/dev/null || pwd)
 linux() {
   git -c core.autocrlf=false archive "$tree" | MSYS_NO_PATHCONV=1 docker run --rm -i --pull=never --network none \
     -v "$repo/plugins/wei/model/model.safetensors:/model.safetensors:ro" "$image" \
-    sh -c 'mkdir /repo && tar -xf - -C /repo && cp /model.safetensors /repo/plugins/wei/model/ && cp /model.safetensors /repo/plugins/ssot/model/ && cd /repo && sh tools/test.sh'
+    sh -c 'mkdir -p /repo/.git && tar -xf - -C /repo && cp /model.safetensors /repo/plugins/wei/model/ && cp /model.safetensors /repo/plugins/ssot/model/ && cd /repo && sh tools/test.sh'
 }
 # 在 Windows 用指定的 Python 跑一個外掛的測試
 windows() { PYTHONPATH="$stdlib;$stdlib/../DLLs" "$runtime/python.exe" -B -m unittest discover -s "plugins/$1/tests" -p 'test_*.py'; }

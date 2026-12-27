@@ -177,12 +177,14 @@ internal static class Knowledge
     static string Row(string type, string text, string extra = "") =>
         "{\"type\":\"" + type + "\"" + extra + ",\"message\":{\"role\":\"" + type + "\",\"content\":[{\"type\":\"text\",\"text\":" + Json.Line(JsonValue.Create(text)!) + "}]}}";
 
+    /// <summary>一段在 app 這個資料夾做的對話；每一行裡的 @app 換成那個資料夾真的位置，因為每種系統的路徑寫法不一樣</summary>
     static (Place Place, string Transcript) Conversation(params string[] rows)
     {
-        var place = new Desk().Place;
+        var desk = new Desk();
+        var (place, app) = (desk.Place, Path.Combine(desk.Work, "app"));
         var transcript = Path.Combine(place.Data, "..", "t.jsonl");
-        File.WriteAllText(transcript, string.Join("\n", rows) + "\n", new UTF8Encoding(false));
-        new Job { Transcript = transcript, Project = "D:\\work\\app" }.Write(place, "s1");
+        File.WriteAllText(transcript, string.Join("\n", rows).Replace("@app", app.Replace("\\", "\\\\")) + "\n", new UTF8Encoding(false));
+        new Job { Transcript = transcript, Project = app }.Write(place, "s1");
         return (place, transcript);
     }
 
@@ -221,7 +223,7 @@ internal static class Knowledge
         var (place, _) = Conversation(
             Row("assistant", "要不要改成寄到公司信箱？"),
             Row("user", "可以"),
-            """{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"D:\\work\\app\\shop\\Mail.cs"}}]}}""");
+            """{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"@app/shop/Mail.cs"}}]}}""");
         var organizer = Organizer(place, _ => throw new Exception("不該問"));
         organizer.Apply(Cells("""
             [{"said":1,"near":0,"is":"beside","project":"shop","name":"通知信：寄到哪個信箱","answer":"個人信箱"},
