@@ -1,10 +1,10 @@
-// 這台電腦上實際開著的每一段對話，換到現在裝著的這一版外掛之後，進來的第一則訊息有沒有拿到規則。
+// 這台電腦上實際開著的每一段對話，換到現在裝著的這一版外掛之後，進來的第一則訊息有沒有拿到規則；使用者打字的、別的對話傳來的，各看第一則。
 // 用法：node tools/conversations.js [要發布的那一份候選的提交]（只讀 Claude Code 自己的紀錄，不改任何東西、不送訊息）
 // 給了提交（發布前 tools/prepush.sh 會給）：這台裝著的每個外掛都要是從那一份裝的，不是就不算確認過。
 // 一段對話什麼時候換到這一版：Claude Code 在外掛資料夾的 .in_use/<行程編號> 記的時間（對話閒下來才換，正在跑的那一輪照舊版跑完）；
 // 行程一開起來就是這一版的（重開、新開的對話），從行程開始的時間算，開對話時交的規則才算得到。
 // 停用的外掛不用換到這一版、不用交規則。
-// 每段一行：對話｜換到這一版的時間｜之後第一則訊息（時間、誰送的）｜規則。
+// 每段每種訊息一行：對話｜換到這一版的時間｜之後第一則訊息（時間、誰送的）｜規則。
 // 算確認過（結束碼 0）：沒有一段是「沒到」，而且兩種都至少看到一段：使用者打字的、別的對話傳來的；缺哪一種會列出來。
 const fs = require('fs');
 const os = require('os');
@@ -79,34 +79,38 @@ function* records(file) {
   }
 }
 
-// 這段對話換到這一版之後第一則進來的訊息，和 Claude 回那一則時讀得到的、hook 交的字：
+// 這段對話換到這一版之後，每一種送訊息的人第一則進來的訊息，和 Claude 回那一則時讀得到的、hook 交的字：
 // 從那一則往回走到上一次壓縮（更早的 Claude 已經讀不到），加上跟那一則一起交的
 function after(session, since) {
   const folder = fs.readdirSync(path.join(home, 'projects')).find(name => fs.existsSync(path.join(home, 'projects', name, session + '.jsonl')));
-  const found = { message: null, given: [] };
-  if (!folder) return found;
+  const found = new Map();
+  if (!folder) return [];
   const entries = new Map();
   const given = entry => entry.given || [];
   for (const line of records(path.join(home, 'projects', folder, session + '.jsonl'))) {
     if (!line.includes('"uuid"')) continue;
     const entry = JSON.parse(line);
     const time = Date.parse(entry.timestamp);
-    if (found.message && time > found.message.time + 5000) break;
     const attached = entry.attachment || {};
     const rules = entry.type === 'attachment' && attached.type === 'hook_additional_context' && /^(UserPromptSubmit|SessionStart)/.test(attached.hookName || '');
     const kept = { parent: entry.parentUuid, given: rules ? [].concat(attached.content).map(String) : [] };
     entries.set(entry.uuid, kept);
-    if (found.message) { found.given.push(...given(kept)); continue; }
+    // 跟那一則一起交的：那一則之後 5 秒內
+    for (const first of found.values()) if (time <= first.time + 5000) first.given.push(...given(kept));
+    if (Object.values(senders).every(from => found.has(from) && time > found.get(from).time + 5000)) break;
     const content = entry.message && entry.message.content;
     const text = typeof content === 'string' ? content : (content || []).filter(item => item.type === 'text').map(item => item.text).join('\n');
     // 誰送來的，紀錄自己寫著（origin.kind）；沒寫的是 Claude Code 自己塞的字（例：hook 擋下時的提醒、壓縮後的摘要），不是送進來的訊息
     const sender = (entry.origin || {}).kind;
     if (entry.type === 'user' && sender && text && time >= since) {
-      found.message = { time, cwd: entry.cwd, from: senders[sender] || `通知（${sender}）` };
-      for (let earlier = entries.get(entry.parentUuid); earlier; earlier = entries.get(earlier.parent)) found.given.push(...given(earlier));
+      const from = senders[sender] || `通知（${sender}）`;
+      if (found.has(from)) continue;
+      const first = { time, from, given: [] };
+      for (let earlier = entries.get(entry.parentUuid); earlier; earlier = entries.get(earlier.parent)) first.given.push(...given(earlier));
+      found.set(from, first);
     }
   }
-  return found;
+  return [...found.values()];
 }
 
 // 規則到了沒：每個外掛的紀錄都寫著這一版，而且 wei 這一版的每一條規則，原文都在 Claude 讀得到的字裡
@@ -130,11 +134,13 @@ function rules(session, given) {
     const times = used.map(plugin => loaded(plugin, pid));
     const since = Math.max(...times);
     if (times.includes(0)) { rows.push([session.slice(0, 8), '還沒換到這一版', '', '', true]); continue; }
-    const { message, given } = after(session, since);
-    if (!message) { rows.push([session.slice(0, 8), clock(since), '還沒有訊息進來', '', true]); continue; }
-    const rule = rules(session, given);
-    if (rule.ok) seen.add(message.from);
-    rows.push([session.slice(0, 8), clock(since), `${clock(message.time)} ${message.from}`, rule.text, rule.ok]);
+    const messages = after(session, since);
+    if (!messages.length) { rows.push([session.slice(0, 8), clock(since), '還沒有訊息進來', '', true]); continue; }
+    messages.forEach(({ time, from, given }) => {
+      const rule = rules(session, given);
+      if (rule.ok) seen.add(from);
+      rows.push([session.slice(0, 8), clock(since), `${clock(time)} ${from}`, rule.text, rule.ok]);
+    });
   }
   console.log(`這一版：${plugins.map(plugin => `${plugin.name} ${plugin.version}${used.includes(plugin) ? '' : '（停用）'}`).join('、')}`);
   console.log('對話｜換到這一版｜之後第一則訊息｜規則');
