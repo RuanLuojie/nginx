@@ -1,20 +1,4 @@
-research/
-out/
-data/
-/PLAN.md
-/plugins/*/PLAN.md
-# 每個平台編好的程式、模型權重由發布時放進去（CI），不進 git；C# 編出來的暫存
-/plugins/wei/bin/*/
-/plugins/wei/bin/wei.exe
-/plugins/wei/model/model.safetensors
-/plugins/ssot/bin/*/
-/plugins/ssot/bin/ssot.exe
-/plugins/disegno/bin/*/
-/plugins/disegno/bin/disegno.exe
-/plugins/ssot/model/model.safetensors
-/plugins/*/src/*/bin/
-/plugins/*/src/*/obj/
-/plugins/*/tests/bin/
-/plugins/*/tests/obj/
+# 電腦做出來的：編譯的檔、組好要發布的外掛、下載的東西
+/out/
 # 自動建置時由 tools/ci/image.sh pin 寫出來的，版本的來源是 tools/ci/dotnet.json
 /global.json

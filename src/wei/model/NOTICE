@@ -1,0 +1,7 @@
+Gemma is provided under and subject to the Gemma Terms of Use found at gemma.ai/resources/terms
+
+找最像的 PLAN 用的模型：EmbeddingGemma 300M（Google），取自 huggingface.co/onnx-community/embeddinggemma-300m-ONNX，版本 5090578d9565bb06545b4552f76e6bc2c93e4a66
+改過的地方：model_quantized.onnx、model_quantized.onnx_data 換了存法，權重的值不變，拆成 weights-1.bin 到 weights-4.bin，和寫著每一塊在哪裡的 index.json；tokenizer.model 沒有改
+
+使用條款全文：GEMMA_TERMS.md
+使用限制：GEMMA_PROHIBITED_USE.md；用這個模型、再把它給別人，都要遵守，給別人時這個資料夾的檔一起給

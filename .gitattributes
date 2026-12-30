@@ -1,9 +1,14 @@
 # sh 腳本在 Linux 上執行，換行一定要是 LF；Windows 的 git 設定成自動換 CRLF 時也不換
 *.sh text eol=lf
-plugins/wei/bin/wei text eol=lf
-plugins/ssot/bin/ssot text eol=lf
-plugins/disegno/bin/disegno text eol=lf
+src/wei/bin/wei text eol=lf
+src/disegno/bin/disegno text eol=lf
 tools/hooks/pre-push text eol=lf
 tools/ci/Dockerfile text eol=lf
 # Windows 的 .bat 換行一定要是 CRLF，不然 cmd 會讀錯行
 *.bat text eol=crlf
+# 模型：不換行，原樣存
+*.bin binary
+*.model binary
+# pgvector 編好的
+*.so binary
+*.dll binary

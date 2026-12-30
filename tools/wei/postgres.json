@@ -1,0 +1,26 @@
+{
+  "version": "18.7",
+  "license": "PostgreSQL License（程式）、Apache-2.0（打包，zonkyio/embedded-postgres-binaries）",
+  "files": {
+    "win-x64": {
+      "url": "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-windows-amd64/18.7.0/embedded-postgres-binaries-windows-amd64-18.7.0.jar",
+      "sha256": "789d0261833f6c1fc9ea9e0a882ba5ef5d49366144516a44ed6fd7461d08c3f8"
+    },
+    "linux-x64": {
+      "url": "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/18.7.0/embedded-postgres-binaries-linux-amd64-18.7.0.jar",
+      "sha256": "10a1954a80519c634b59a9c452c3a4c5ea24c409fa0a65ba28b76f36157edecc"
+    },
+    "linux-arm64": {
+      "url": "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-arm64v8/18.7.0/embedded-postgres-binaries-linux-arm64v8-18.7.0.jar",
+      "sha256": "762b7e43792918748e1e19c027f3ea2b294e8574c58a110faeef0e239affac0f"
+    },
+    "linux-musl-x64": {
+      "url": "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64-alpine/18.7.0/embedded-postgres-binaries-linux-amd64-alpine-18.7.0.jar",
+      "sha256": "5c246cf7866fe8f18679d539d32d70fa60dfa6caddf98f60032304a7acbea413"
+    },
+    "linux-musl-arm64": {
+      "url": "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-arm64v8-alpine/18.7.0/embedded-postgres-binaries-linux-arm64v8-alpine-18.7.0.jar",
+      "sha256": "67d4aa3d7b956af752ffe6c8abcc50bf99f7330a507715a6c7f9e8319bc649a0"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "dir": "running",
+  "keep_days": 30,
+  "undone_dir": "undone",
+  "undone_names": {
+    "SessionStart": "開對話時交規則的位置",
+    "UserPromptSubmit": "收到訊息時交規則的位置",
+    "PreToolUse": "改畫面檔之前看有沒有先讀規則",
+    "PostToolUse": "記下讀過哪一份規則"
+  },
+  "undone": "disegno 有檢查沒做完就停了（通常是電腦太忙）：{{names}}。",
+  "undone_do": "先補：看剛才改的是不是畫面檔；是的話，規則還沒讀完就讀完，照規則把改過的地方看一次；補好了、或沒有要補的，就寫他不用做什麼。",
+  "tell_dir": "tell",
+  "tell_ask": "使用者看不到這一段，只有你能告訴他。這次的回覆（草稿、定稿都要有）原樣放這一句，一個字都不改，跟這次在做的事沒有關係也要放：\n\n{{sentence}}\n\n後面接一句他要不要做什麼。{{do}}只講這一次，他沒有回應，之後的回覆也不再提。",
+  "tell_left": "disegno：上一則回覆沒講到下面這件事，使用者只有從回覆才知道，在這次的回覆講。\n\n"
+}

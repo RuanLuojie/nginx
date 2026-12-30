@@ -2,14 +2,6 @@
 chcp 65001 >nul
 setlocal
 
-:: ===================== 使用者可調整 =====================
-:: 留幾份備份
-set "MAX_BACKUPS=15"
-:: 備份放哪裡（例：E:\backup）；空白就放在專案外面那一層的 .project-backup
-set "BACKUP_ROOT="
-:: 哪些不備份：寫在專案根目錄的 .backupignore，寫法跟 .gitignore 一樣；沒有這個檔就全部備份
-:: =======================================================
-
 set "self=%~f0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText($env:self,[Text.Encoding]::UTF8); & ([scriptblock]::Create($s.Substring($s.LastIndexOf('#SCRIPT_BEGIN')+13)))" && exit /b 0 || exit /b 1
 
@@ -19,12 +11,22 @@ $ErrorActionPreference = 'Stop'
 $utf8 = New-Object Text.UTF8Encoding $false
 $project = Split-Path $env:self
 $name = Split-Path $project -Leaf
-$store = if ($env:BACKUP_ROOT) { $env:BACKUP_ROOT } else { Join-Path (Split-Path $project) '.project-backup' }
-$store = [IO.Path]::GetFullPath($store).TrimEnd('\')
-$path = Join-Path $store ('{0}_backup_{1:yyyyMMddHHmmss}_{2}' -f $name, [DateTime]::Now, (Get-Random -Maximum 32768))
-$part = "$path.part"
+$own = "$project\.backupignore"
 $skip = '.git', 'node_modules', '.vs', 'bin', 'obj', 'packages', '.project-backup'
 Set-Location -LiteralPath $project
+
+# 設定存在這個專案的 git 設定裡（這台電腦自己的，不會推上去），換一份新的 GitPush.bat 也還在
+function Get-Setting($key, $default) {
+    $value = git config --local --get "gitpush.$key"
+    if ($value) { $value } else { $default }
+}
+
+function Get-Skipped { if (Test-Path -LiteralPath $own) { @([IO.File]::ReadAllLines($own) | Where-Object { $_.Trim() -and $_ -notmatch '^\s*#' }) } }
+
+function Show-Largest {
+    Write-Host '[備份] 最佔空間的資料夾：'
+    foreach ($one in [Backup]::Largest($files.ToArray(), $sizes.ToArray(), 5)) { Write-Host ('  {0,9:N1} MB  {1}' -f ($one.Value / 1MB), $one.Key) }
+}
 
 Add-Type -TypeDefinition @'
 using System;
@@ -143,49 +145,59 @@ function Get-All($prefix, $ignore) {
     }
 }
 
+# 備份資料夾旁邊有同名的 .part 檔，就是沒抄完：先刪資料夾，再刪記號
+function Remove-Partial($mark) {
+    cmd /c rd /s /q "\\?\$($mark -replace '\.part$')"
+    Remove-Item -LiteralPath $mark
+}
+
 function Backup-Project {
+    $store = [IO.Path]::GetFullPath((Join-Path (Get-Setting 'folder' (Split-Path $project)) '.project-backup'))
+    $path = Join-Path $store ('{0}_backup_{1:yyyyMMddHHmmss}_{2}' -f $name, [DateTime]::Now, (Get-Random -Maximum 32768))
+    $part = "$path.part"
     $mine = '^' + [regex]::Escape($name) + '_backup_\d{14}_\d+'
     $files = New-Object Collections.Generic.List[string]
     $sizes = New-Object Collections.Generic.List[long]
     $basic = [IO.Path]::GetTempFileName()
     $chosen = [IO.Path]::GetTempFileName()
     try {
-        $own = "$project\.backupignore"
         $always = $skip | ForEach-Object { "$_/" }
-        $lines = if (Test-Path -LiteralPath $own) { [IO.File]::ReadAllLines($own) } else { @() }
         [IO.File]::WriteAllLines($basic, [string[]]$always, $utf8)
-        [IO.File]::WriteAllLines($chosen, [string[]](@($always) + $lines), $utf8)
+        [IO.File]::WriteAllLines($chosen, [string[]](@($always) + @(Get-Skipped)), $utf8)
         Write-Host '[備份] 列出要備份的檔...'
         Get-All '' $chosen
         $total = ($sizes | Measure-Object -Sum).Sum
         Write-Host ('[備份] 共 {0} 個檔，{1:N1} MB，放到 {2}' -f $files.Count, ($total / 1MB), $path)
-        Write-Host '[備份] 最佔空間的資料夾：'
-        foreach ($one in [Backup]::Largest($files.ToArray(), $sizes.ToArray(), 5)) { Write-Host ('  {0,9:N1} MB  {1}' -f ($one.Value / 1MB), $one.Key) }
-
         New-Item -ItemType Directory -Force $store | Out-Null
         # 上次抄到一半被關掉留下的
-        Get-ChildItem -LiteralPath $store -Directory | Where-Object Name -match ($mine + '\.part$') | ForEach-Object { cmd /c rd /s /q "\\?\$($_.FullName)" }
+        Get-ChildItem -LiteralPath $store -File | Where-Object Name -match ($mine + '\.part$') | ForEach-Object { Remove-Partial $_.FullName }
         $free = [Backup]::Free($store)
-        if ($total -ge $free) { throw ('硬碟放不下：要 {0:N1} GB，只剩 {1:N1} GB。把不用備份的寫進 .backupignore，或刪掉舊的備份。' -f ($total / 1GB), ($free / 1GB)) }
+        if ($total -ge $free) {
+            Show-Largest
+            throw ('硬碟放不下：要 {0:N1} GB，只剩 {1:N1} GB。在「備份設定」把不用備份的加進排除項目，或刪掉舊的備份。' -f ($total / 1GB), ($free / 1GB))
+        }
         # 備份放在專案裡時，git 不會收到它
         if ("$store\".StartsWith("$project\", 'OrdinalIgnoreCase')) { [IO.File]::WriteAllText("$store\.gitignore", "*`n") }
 
-        New-Item -ItemType Directory $part | Out-Null
-        $failed = [Backup]::Copy($project, $part, $files.ToArray())
-        if ($failed.Count) { throw ("有 $($failed.Count) 個檔備份不了，先關掉正在用它的程式；不用備份的寫進 .backupignore：`n  " + (($failed | Select-Object -First 10) -join "`n  ")) }
-        [IO.Directory]::Move($part, $path)
+        [IO.File]::WriteAllText($part, '')
+        New-Item -ItemType Directory $path | Out-Null
+        $failed = [Backup]::Copy($project, $path, $files.ToArray())
+        if ($failed.Count) { throw ("有 $($failed.Count) 個檔備份不了，先關掉正在用它的程式；不用備份的在「備份設定」加進排除項目：`n  " + (($failed | Select-Object -First 10) -join "`n  ")) }
+        [IO.File]::Delete($part)
         Write-Host "[成功] 備份完成：$path"
+        Show-Largest
     }
     finally {
         Remove-Item -LiteralPath $basic, $chosen -Force
         # 沒抄完的那一份不留
-        if (Test-Path -LiteralPath $part) { cmd /c rd /s /q "\\?\$part" }
+        if (Test-Path -LiteralPath $part) { Remove-Partial $part }
     }
-    $old = Get-ChildItem -LiteralPath $store -Directory | Where-Object Name -match ($mine + '$') | Sort-Object Name -Descending | Select-Object -Skip ([int]$env:MAX_BACKUPS)
+    $old = Get-ChildItem -LiteralPath $store -Directory | Where-Object Name -match ($mine + '$') | Sort-Object Name -Descending | Select-Object -Skip ([int](Get-Setting 'keep' 15))
     foreach ($one in $old) {
         Write-Host "[清理] 刪除舊備份 $($one.Name)"
         cmd /c rd /s /q "\\?\$($one.FullName)"
     }
+    $script:saved = $path
 }
 
 # 空資料夾 git 不收，放一個 .gitkeep；git 本來就不收的資料夾不放
@@ -217,37 +229,100 @@ function Save-Commit {
     Write-Host "[Git] 有變更已提交（訊息：$text）"
 }
 
-function Sync-Remote($branch) {
+# 拉或推失敗：用 GitHub 上同一個分支的版本蓋掉本機；git 不收的檔不動
+function Restore-Remote($reason) {
+    Write-Host "`n[錯誤] $reason"
+    Write-Host '[Git] 改用 GitHub 上的版本...'
+    git fetch origin $branch
+    if ($LASTEXITCODE) { throw "拿不到 GitHub 上的 $branch，原因在上面。" }
+    git checkout -q -f -B $branch FETCH_HEAD
+    if ($LASTEXITCODE) { $script:replaced = $true; throw "換不成 GitHub 上的版本，原因在上面。你的檔在備份裡：$saved" }
+    $script:replaced = $true
+    throw "沒有推上去。本機已經換成 GitHub 上 $branch 的版本，你原本的檔在備份裡：$saved"
+}
+
+function Push-Project {
+    $branch = git symbolic-ref -q --short HEAD
+    if ($LASTEXITCODE) { throw '這個專案現在不在任何一個分支上，先切到要推的分支。' }
+    Write-Host "[Init] 目前分支 = $branch"
+    Backup-Project
+    git rev-parse -q --verify MERGE_HEAD | Out-Null
+    if ($LASTEXITCODE -eq 0) { Restore-Remote '上次的合併還沒做完。' }
+    Add-Gitkeep $project
+    Save-Commit
     Write-Host '[Git] 拿 GitHub 上的新版本來合併...'
-    git config --global --fixed-value --replace-all safe.directory $project $project
     git pull --no-rebase --no-edit origin $branch
     if ($LASTEXITCODE) {
         $both = @(git -c core.quotepath=false diff --name-only --diff-filter=U)
-        if (-not $both.Count) { throw 'git pull 失敗，原因在上面。' }
-        git merge --abort
-        throw ("這些檔你和 GitHub 上改到同一個地方，要先決定留哪一邊：`n  " + ($both -join "`n  "))
+        if ($both.Count) { Restore-Remote ("這些檔你和 GitHub 上改到同一個地方：`n  " + ($both -join "`n  ")) }
+        Restore-Remote 'git pull 失敗，原因在上面。'
     }
     git push origin $branch
-    if ($LASTEXITCODE) { throw 'git push 失敗，原因在上面。' }
+    if ($LASTEXITCODE) { Restore-Remote 'git push 失敗，原因在上面。' }
+    Write-Host "`n[成功] 推上去了。"
 }
 
-$code = 0
+function Set-Skipped {
+    while ($true) {
+        $items = @(Get-Skipped)
+        Write-Host "`n排除項目（備份時跳過）"
+        for ($i = 0; $i -lt $items.Count; $i++) { Write-Host "  $($i + 1). $($items[$i])" }
+        $text = Read-Host '加一項：打資料夾或檔名（例：/out/）；拿掉一項：打它的編號；直接按 Enter 回上一頁'
+        if (-not $text) { return }
+        $lines = @(if (Test-Path -LiteralPath $own) { [IO.File]::ReadAllLines($own) } else { '# 備份時跳過的東西，寫法跟 .gitignore 一樣' })
+        if ($text -match '^\d+$') {
+            if ([int]$text -lt 1 -or [int]$text -gt $items.Count) { Write-Host "沒有第 $text 項。"; continue }
+            $lines = @($lines | Where-Object { $_ -cne $items[[int]$text - 1] })
+        }
+        else {
+            $text = $text.Trim().Trim('"')
+            if ("$text\".StartsWith("$project\", 'OrdinalIgnoreCase')) { $text = $text.Substring($project.Length) }
+            $lines += $text.Replace('\', '/')
+        }
+        [IO.File]::WriteAllLines($own, [string[]]$lines, $utf8)
+    }
+}
+
+function Set-Backup {
+    while ($true) {
+        $keep = Get-Setting 'keep' 15
+        $folder = Get-Setting 'folder' (Split-Path $project)
+        Write-Host "`n備份設定"
+        Write-Host "  1. 保留份數：$keep"
+        Write-Host "  2. 備份位置：$folder"
+        Write-Host "  3. 排除項目：$(@(Get-Skipped).Count) 項"
+        switch (Read-Host '打編號；直接按 Enter 回上一頁') {
+            '1' {
+                $text = Read-Host "要留幾份（現在 $keep 份；直接按 Enter 不改）"
+                if ($text -match '^[1-9]\d{0,3}$') { git config --local gitpush.keep $text } elseif ($text) { Write-Host '要打 1 到 9999 的數字，沒有改。' }
+            }
+            '2' {
+                $text = (Read-Host "備份要放在哪個資料夾裡（例：D:\Private_project）；會在裡面開 .project-backup（現在 $folder；直接按 Enter 不改）").Trim().Trim('"')
+                if ($text -and [IO.Path]::IsPathRooted($text) -and (Test-Path -LiteralPath $text -PathType Container)) { git config --local gitpush.folder $text } elseif ($text) { Write-Host "找不到 $text 這個資料夾，沒有改。" }
+            }
+            '3' { Set-Skipped }
+            '' { return }
+        }
+    }
+}
+
+$code = 1
+$script:replaced = $false
 try {
-    $branch = git rev-parse --abbrev-ref HEAD
-    if ($LASTEXITCODE) { throw '讀不到目前的分支，原因在上面。' }
-    Write-Host "[Init] 目前分支 = $branch"
-    git rev-parse -q --verify MERGE_HEAD | Out-Null
-    if ($LASTEXITCODE -eq 0) { throw '上次的合併還沒做完，先處理完再推。' }
-    Backup-Project
-    Add-Gitkeep $project
-    Save-Commit
-    Sync-Remote $branch
-    Write-Host "`n[成功] 所有流程完成！"
+    git config --global --fixed-value --replace-all safe.directory $project $project
+    while ($true) {
+        Write-Host "`n$name"
+        Write-Host '  1. 推送'
+        Write-Host "  2. 備份設定（保留份數：$(Get-Setting 'keep' 15)）"
+        $choice = Read-Host '打編號；直接按 Enter 離開'
+        if ($choice -eq '2') { Set-Backup }
+        if ($choice -eq '1') { Push-Project; $code = 0; cmd /c pause }
+        if ($choice -eq '1' -or -not $choice) { break }
+    }
 }
 catch {
-    Write-Host "`n[錯誤] $($_.Exception.Message)"
-    Write-Host '[停止] 沒有推上去。電腦上的檔都還在，沒有被蓋掉。'
-    $code = 1
+    Write-Host "`n[停止] $($_.Exception.Message)"
+    if (-not $replaced) { Write-Host '沒有推上去，本機的檔都還在，沒有被蓋掉。' }
+    cmd /c pause
 }
-cmd /c pause
 exit $code

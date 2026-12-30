@@ -1,0 +1,8 @@
+<!-- 每一支 .NET 程式編出來的檔放 out/compile/<程式>/<模式>/，中間檔放 out/compile/<程式>/obj/，不放在程式自己的資料夾；MSBuild 自己往上找到這一份 -->
+<Project>
+  <PropertyGroup>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)out\compile\$(MSBuildProjectName)\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)out\compile\$(MSBuildProjectName)\obj\</BaseIntermediateOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+</Project>

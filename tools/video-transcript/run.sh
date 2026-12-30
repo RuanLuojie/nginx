@@ -1,5 +1,5 @@
 #!/bin/sh
-# 影片轉文字：打這一個指令，把 designmotionhq.com/patterns 還沒轉過的影片轉成英文逐字稿，放在 research/designmotionhq/。
+# 影片轉文字：打這一個指令，把 designmotionhq.com/patterns 還沒轉過的影片轉成英文逐字稿，放在專案的 private/research/designmotionhq/。
 # 用法：sh tools/video-transcript/run.sh [篇名…]
 #   例：sh tools/video-transcript/run.sh visual-hierarchy    只轉這一篇
 #       sh tools/video-transcript/run.sh                     轉全部還沒轉過的
@@ -7,7 +7,7 @@
 set -e
 here=$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd))
 repo=$(cd "$(dirname "$0")/../.." && (pwd -W 2>/dev/null || pwd))
-out="$repo/research/designmotionhq"
+out="$repo/../private/research/designmotionhq"
 work=$(mktemp -d)
 work_mount=$(cd "$work" && (pwd -W 2>/dev/null || pwd))
 trap 'rm -rf "$work"' EXIT

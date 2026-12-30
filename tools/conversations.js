@@ -1,8 +1,9 @@
 // 這台電腦上實際開著的每一段對話，換到現在裝著的這一版外掛之後，進來的第一則訊息有沒有拿到規則；使用者打字的、別的對話傳來的，各看第一則。
-// 用法：node tools/conversations.js [要發布的那一份候選的提交]（只讀 Claude Code 自己的紀錄，不改任何東西、不送訊息）
-// 給了提交（發布前 tools/prepush.sh 會給）：這台裝著的每個外掛都要是從那一份裝的，不是就不算確認過。
-// 一段對話什麼時候換到這一版：Claude Code 在外掛資料夾的 .in_use/<行程編號> 記的時間（對話閒下來才換，正在跑的那一輪照舊版跑完）；
-// 行程一開起來就是這一版的（重開、新開的對話），從行程開始的時間算，開對話時交的規則才算得到。
+// 用法：node tools/conversations.js [release]（只讀 Claude Code 自己的紀錄，不改任何東西、不送訊息）
+// 寫了 release（發布前 tools/prepush.sh 會寫）：這台裝著、啟用的每個外掛，檔都要跟這次要推的一樣，不一樣就不算確認過。
+// 一段對話什麼時候換到這一版：每段對話底下都有自己的 wei 程式（面板、工具用的），換版時 Claude Code 會關掉舊的、開新版的；有這一版的，就是換過來了。
+// 換過來的時間取最早的：那幾支什麼時候開的，或 wei 記的「這一版的規則交到這段對話」的時間；因為 PLAN 一改，面板那一支就重開，只看它時間會一直往後跳。
+// 正在跑的那一輪照舊版跑完，對話閒下來才換。
 // 停用的外掛不用換到這一版、不用交規則。
 // 每段每種訊息一行：對話｜換到這一版的時間｜之後第一則訊息（時間、誰送的）｜規則。
 // 算確認過（結束碼 0）：沒有一段是「沒到」，而且兩種都至少看到一段：使用者打字的、別的對話傳來的；缺哪一種會列出來。
@@ -20,39 +21,34 @@ const clock = time => new Date(time).toLocaleTimeString('zh-TW', { hour12: false
 
 // 每個外掛：裝在哪、哪一版、每段對話要有幾筆「這一版交過了」的紀錄（wei 是每個 hook 一筆）
 const plugins = market.plugins.map(({ name }) => {
-  const [{ installPath, version, gitCommitSha }] = installed[`${name}@${market.name}`];
+  const [{ installPath, version }] = installed[`${name}@${market.name}`];
   const hooks = JSON.parse(fs.readFileSync(path.join(installPath, 'hooks', 'hooks.json'), 'utf8')).hooks;
   const running = JSON.parse(fs.readFileSync(path.join(installPath, 'text', 'running.json'), 'utf8')).dir;
   // 交規則的 hook：最後一個參數是第幾份（數字）；別的 hook 不交規則
   const parts = hooks.UserPromptSubmit.flatMap(group => group.hooks).filter(hook => /^\d+$/.test(hook.args[hook.args.length - 1])).length;
-  return { name, installPath, version, gitCommitSha, parts, marks: path.join(home, 'plugins', 'data', `${name}-${market.name}`, running) };
+  return { name, installPath, version, parts, marks: path.join(home, 'plugins', 'data', `${name}-${market.name}`, running) };
 });
 
-// 停用的外掛對話不會載入，只看有啟用的；它裝的是不是要發布的那一份還是要看
+// 停用的外掛對話不會載入，只看有啟用的
 const enabled = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).enabledPlugins || {};
 const used = plugins.filter(({ name }) => enabled[`${name}@${market.name}`] !== false);
 
-// 這個行程從什麼時候起用這個外掛的這一版；還沒用到是 0。
-// .in_use/<行程編號> 的內容有行程開始的時間（procStartFt，Windows 的時間格式）：別的版本的資料夾裡有同一個行程，就是中途換過來的，從這個檔的時間算；沒有就從行程開始算
-function loaded(plugin, pid) {
-  const own = read(path.join(plugin.installPath, '.in_use', pid));
-  if (!own) return 0;
-  const born = String(JSON.parse(own).procStartFt);
-  const versions = path.dirname(plugin.installPath);
-  const moved = fs.readdirSync(versions).filter(version => path.join(versions, version) !== plugin.installPath)
-    .some(version => { const other = read(path.join(versions, version, '.in_use', pid)); return other && String(JSON.parse(other).procStartFt) === born; });
-  const changed = fs.statSync(path.join(plugin.installPath, '.in_use', pid)).mtimeMs;
-  return moved || !/^\d{17,18}$/.test(born) ? changed : Math.min(changed, Number(BigInt(born) / 10000n) - 11644473600000);
-}
-
-// 開著的對話：每個 Claude Code 行程的編號和它的對話編號
+// 開著的對話：對話編號，和它從什麼時候起用這一版（還沒換是 0）
 function conversations() {
   const lines = process.platform === 'win32'
-    ? execFileSync('powershell', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"], { encoding: 'utf8' })
-    : execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' });
-  return lines.split('\n').map(line => {
-    const session = line.match(/--(?:resume|session-id)[= ]+"?([0-9a-f]{8}-[0-9a-f-]{27})/);
-    return session && { pid: line.trim().split(/\s+/)[0], session: session[1] };
+    ? execFileSync('powershell', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='claude.exe' OR Name='wei.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()) $($_.CommandLine)\" }"], { encoding: 'utf8' })
+    : execFileSync('sh', ['-c', 'now=$(date +%s); ps -eo pid=,ppid=,etimes=,args= | while read -r pid parent age words; do echo "$pid $parent $((now - age))000 $words"; done'], { encoding: 'utf8' });
+  const running = lines.split('\n').map(line => line.trim().match(/^(\d+) (\d+) (\d+) (.*)$/)).filter(Boolean)
+    .map(([, pid, parent, born, words]) => ({ pid, parent, born: Number(born), words }));
+  const { version, marks } = plugins.find(plugin => plugin.name === 'wei');
+  return running.map(({ pid, words }) => {
+    const session = ['session-id', 'resume'].map(from => words.match(new RegExp(`--${from}[= ]+"?([0-9a-f]{8}-[0-9a-f-]{27})`))).find(Boolean);
+    const own = running.filter(one => one.parent === pid && one.words.replace(/\\/g, '/').includes(`/${version}/bin/wei`));
+    if (!session) return null;
+    const mark = path.join(marks, session[1]);
+    // 那則訊息先記進紀錄，hook 才交規則，所以往前算 5 秒（跟下面看「一起交的」同一個範圍）
+    const given = read(mark) === version ? [fs.statSync(mark).mtimeMs - 5000] : [];
+    return { session: session[1], since: own.length ? Math.min(...own.map(one => one.born), ...given) : 0 };
   }).filter(Boolean);
 }
 
@@ -130,10 +126,8 @@ function rules(session, given) {
 (() => {
   const rows = [];
   const seen = new Set();
-  for (const { pid, session } of conversations()) {
-    const times = used.map(plugin => loaded(plugin, pid));
-    const since = Math.max(...times);
-    if (times.includes(0)) { rows.push([session.slice(0, 8), '還沒換到這一版', '', '', true]); continue; }
+  for (const { session, since } of conversations()) {
+    if (!since) { rows.push([session.slice(0, 8), '還沒換到這一版', '', '', true]); continue; }
     const messages = after(session, since);
     if (!messages.length) { rows.push([session.slice(0, 8), clock(since), '還沒有訊息進來', '', true]); continue; }
     messages.forEach(({ time, from, given }) => {
@@ -147,8 +141,15 @@ function rules(session, given) {
   rows.forEach(row => console.log(row.slice(0, 4).join('｜')));
   const unseen = ['使用者打字', '別的對話傳來'].filter(kind => !seen.has(kind));
   if (unseen.length) console.log(`還沒看到：${unseen.join('、')}`);
-  const wanted = process.argv[2];
-  const others = plugins.filter(plugin => wanted && plugin.gitCommitSha !== wanted);
-  if (others.length) console.log(`這台裝的不是要發布的那一份（${wanted}）：${others.map(plugin => `${plugin.name} 是從 ${plugin.gitCommitSha} 裝的`).join('、')}`);
+  // 要發布的檔由 tools/release.sh 列；換行兩邊可能不同，不算不一樣
+  const text = file => { const bytes = fs.existsSync(file) && fs.readFileSync(file); return bytes && (bytes.length > 1e6 ? bytes : Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1')); };
+  const others = process.argv[2] !== 'release' ? [] : used.flatMap(plugin => {
+    const source = market.plugins.find(one => one.name === plugin.name).source;
+    return execFileSync('bash', ['tools/release.sh', '--list'], { cwd: repo, encoding: 'utf8' }).split('\n')
+      .filter(file => file.startsWith(source.slice(2) + '/')).map(file => file.slice(source.length - 1))
+      .filter(file => { const [mine, theirs] = [text(path.join(repo, source, file)), text(path.join(plugin.installPath, file))]; return !theirs || !mine.equals(theirs); })
+      .map(file => `${plugin.name}/${file}`);
+  });
+  if (others.length) console.log(`這台裝的跟要發布的不一樣：${others.join('、')}`);
   process.exit(rows.every(row => row[4]) && !unseen.length && !others.length ? 0 : 1);
 })();

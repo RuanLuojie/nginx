@@ -6,13 +6,15 @@
 
 | 外掛 | 做什麼 | 花額度嗎 |
 |---|---|---|
-| [wei](plugins/wei/README.md) | 照作者的思維做事：新的功能先講會做成什麼、你同意了才動工，記住你定下的事 | 會：對話快被壓縮、結束時用 Sonnet 5.5 整理你定下的事 |
-| [disegno](plugins/disegno/README.md) | 做畫面照同一套範本，做出來不像 AI 做的 | 不會 |
+| [wei](src/wei/README.md) | 照作者的思維做事：你講的需求存成 PLAN，你同意了才動工，對話旁邊隨時看得到 | 不會 |
+| [disegno](src/disegno/README.md) | 做畫面照同一套範本，做出來不像 AI 做的 | 不會 |
 
 ## 需要什麼
 
 - 裝好、登入的 Claude Code，2.1.292 以上；在終端機輸入 `claude --version` 看版本
 - 不用先裝其他軟體，支援的系統見下表
+- 硬碟空間：wei 約 1 GB（安裝檔約 600 MB，第一次打開時把自己的資料庫解開）；disegno 約 15 MB
+- 跑不起來時，開對話時 Claude 會告訴你怎麼回報
 
 ### 支援的系統
 
@@ -22,14 +24,10 @@
 | Ubuntu | 24.04 | x64、ARM64 |
 | Alpine Linux | 3.20 | x64、ARM64 |
 
-macOS、32 位元的系統不能用。
-
 不知道自己的電腦是哪一種架構：
 
 - Windows：設定 → 系統 → 關於 → 系統類型
 - Linux：終端機輸入 `uname -m`，`x86_64` 是 x64，`aarch64` 是 ARM64
-
-wei 裝好約佔 120 MB（向量模型約 96 MB）；disegno 裝好約佔 15 MB。跑不起來時，開對話時 Claude 會告訴你怎麼回報。
 
 ## 安裝
 
@@ -53,36 +51,11 @@ claude plugin install disegno --marketplace RuanLuojie/nginx
 |---|---|
 | 暫時關掉，資料留著 | `claude plugin disable 名稱@nginx` |
 | 再打開 | `claude plugin enable 名稱@nginx` |
-| 移除，資料留著 | `claude plugin uninstall 名稱@nginx --keep-data` |
 | 移除，資料一起刪 | `claude plugin uninstall 名稱@nginx` |
-| 移除，資料和程式檔一次清掉 | 在對話裡輸入 `/名稱:remove` |
 
-改完開新的對話才會生效。wei 記下的功能和知識在 `~/.claude/wei/`，只有 `/wei:remove` 會刪它，刪之前先把功能寫進每個專案的 `PLAN.md`。
-
-只移除其中一個時，程式檔由 Claude Code 在 14 天後自動刪掉。
-
-全部都不用了，要刪得乾淨：
-
-1. 裝了 wei 的，先在對話裡輸入 `/wei:remove`。
-2. 移除市集，剩下的外掛和它的資料會一起刪掉：
-
-   ```
-   claude plugin marketplace remove nginx
-   ```
-
-3. 關掉所有對話，刪掉留下的程式檔（一個外掛都沒裝時，Claude Code 不會自動刪）：
-
-   Windows（PowerShell）：
-
-   ```
-   Remove-Item -Recurse -Force "$HOME\.claude\plugins\cache\nginx"
-   ```
-
-   Linux：
-
-   ```
-   rm -rf ~/.claude/plugins/cache/nginx
-   ```
+- 關掉、打開之後，開新的對話才會生效。
+- 移除 wei 時，PLAN 會一起刪掉，救不回來；專案裡的檔不會動。
+- 移除之前先開著一段 Claude Code 的對話，程式檔才會馬上刪掉。
 
 ## 更新
 
@@ -101,7 +74,7 @@ claude plugin marketplace update nginx
 claude plugin update 名稱@nginx
 ```
 
-開新的對話才會用新版。不要用移除再重裝代替更新，移除會刪掉資料。
+更新之後 PLAN 都在；開著的對話，下一句話就是新版。更新一律用上面的做法，移除再重裝會刪掉 PLAN。
 
 ## 回報問題
 
@@ -116,4 +89,5 @@ claude plugin update 名稱@nginx
 ## 授權
 
 - nginx 和每個外掛：MIT，© 2026 RuanLuojie（[LICENSE](LICENSE)）
-- wei 帶的向量模型 bge-small-zh-v1.5：MIT，© BAAI
+- wei 帶的模型 EmbeddingGemma 300M：Google 的 [Gemma 使用條款](src/wei/model/GEMMA_TERMS.md)
+- wei 帶的其他東西（例：Postgres）：見 [THIRD-PARTY.md](src/wei/THIRD-PARTY.md)
