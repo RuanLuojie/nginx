@@ -25,7 +25,7 @@ step() {
 step "宣告檔" node tools/manifests.js
 step "挑出要發布的檔" bash tools/release.sh $release
 step "編 wei" sh tools/program.sh wei $platform linux-x64 $release/src/wei &
-step "編 wei 的微服務" bash tools/wei/service.sh $release/src/wei linux-x64 &
+step "放 wei 的 Postgres" bash tools/wei/service.sh $release/src/wei linux-x64 &
 step "編 disegno" sh tools/program.sh disegno $platform linux-x64 $release/src/disegno &
 wait
 step "wei 這個平台的檢查" node tools/wei/check.js $release/src/wei $platform &

@@ -14,9 +14,6 @@ internal static partial class Reply
     public static string Fill(string template, params (string Name, string Value)[] values) =>
         Slot().Replace(template, found => values.Where(value => value.Name == found.Groups[1].Value).Select(value => value.Value).FirstOrDefault(found.Value));
 
-    /// <summary>列成項目清單：讓 Claude 好讀，沒有時有替代文字</summary>
-    public static string Bullets(IEnumerable<string> items, string empty) => Rule.First(string.Join("\n", items.Select(item => "- " + item)), empty);
-
     /// <summary>合併多段文字：空段落不留空行</summary>
     public static string Joined(params string[] texts) => string.Join("\n\n", texts.Where(text => text.Length > 0));
 
@@ -72,8 +69,8 @@ internal sealed class Happening(JsonObject payload)
 
     public string Name => Json.Text(payload, "hook_event_name");
 
-    /// <summary>拿來當檔名的對話編號</summary>
-    public string Id => Talk.SafeName(Json.Text(payload, "session_id"));
+    /// <summary>拿來當檔名的對話編號：只留英文字母、數字、- 和 _，其他換成 _</summary>
+    public string Id => new(Json.Text(payload, "session_id").Select(c => char.IsAsciiLetterOrDigit(c) || c == '-' ? c : '_').ToArray());
 
     public string Cwd => Json.Text(payload, "cwd");
 
@@ -84,6 +81,9 @@ internal sealed class Happening(JsonObject payload)
     public bool Inside => payload.ContainsKey("agent_id");
 
     public string Tool => Json.Text(payload, "tool_name");
+
+    /// <summary>這一次用工具的編號：用之前、用完是同一個</summary>
+    public string Call => Json.Text(payload, "tool_use_id");
 
     public JsonNode? Input => Json.Field(payload, "tool_input");
 

@@ -1,5 +1,5 @@
 # 推上 dev 就是發布：先測試（宣告檔格式、Linux 的檢查），沒過就停在這裡，release 不動。
-# 同時每個平台在自己的機器上編 wei、disegno 的程式（C#，NativeAOT），再做 wei 每個平台的微服務和 Postgres（tools/wei/service.sh）。
+# 同時每個平台在自己的機器上編 wei、disegno 的程式（C#），再做 wei 每個平台要用的 Postgres（tools/wei/service.sh）。
 # 測過了，挑出要發布的檔、放進每個平台的程式，
 # 照 tools/ci/platforms.json 每個平台開一台機器跑 wei 的檢查（tools/wei/check.js）、disegno 的檢查（tools/disegno/check.sh）；
 # 有一個平台不過，release 不動。都過了，看每個外掛跟現在的 release 比：
@@ -61,7 +61,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ matrix.program }}.tar.gz
-          key: ${{ matrix.program }}-${{ matrix.platform.name }}-${{ hashFiles('tools/ci/dotnet.json', 'tools/program.sh', 'Directory.Build.props', 'src/shared/**', format('src/{0}/src/**', matrix.program)) }}
+          key: ${{ matrix.program }}-${{ matrix.platform.name }}-${{ hashFiles('tools/ci/dotnet.json', 'tools/program.sh', 'Directory.Build.props', 'src/shared/**', 'database/**', format('src/{0}/src/**', matrix.program)) }}
 
       - uses: actions/setup-dotnet@v4
         if: ${{ steps.cache.outputs.cache-hit != 'true' && !matrix.platform.container }}
@@ -94,9 +94,9 @@ jobs:
           path: ${{ matrix.program }}.tar.gz
           retention-days: 7
 
-  # wei 的微服務、Postgres：每個平台各兩包，一台機器就能做每個平台的；原始碼、編譯工具、Postgres 的版本都沒改就用上次做好的
+  # wei 要用的 Postgres：每個平台一包，一台機器就能做每個平台的；Postgres 的版本沒改就用上次做好的
   services:
-    name: wei 的微服務
+    name: wei 的 Postgres
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -105,18 +105,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: out/plugin/service
-          key: wei-service-${{ hashFiles('tools/ci/dotnet.json', 'tools/ci/platforms.json', 'tools/wei/postgres.json', 'tools/wei/service.sh', 'tools/wei/pgvector/**', 'tools/wei/vcruntime/**', 'Directory.Build.props', 'database/**', 'src/shared/**', 'src/wei/src/**') }}
-
-      - id: tool
-        shell: bash
-        run: |
-          echo "dotnet=$(sh tools/ci/image.sh version)" >> "$GITHUB_OUTPUT"
-          sh tools/ci/image.sh pin
-
-      - uses: actions/setup-dotnet@v4
-        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
-        with:
-          dotnet-version: ${{ steps.tool.outputs.dotnet }}
+          key: wei-postgres-${{ hashFiles('tools/ci/platforms.json', 'tools/wei/postgres.json', 'tools/wei/service.sh', 'tools/wei/pgvector/**', 'tools/wei/vcruntime/**') }}
 
       - name: 做每個平台的
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
@@ -155,7 +144,7 @@ jobs:
         shell: bash
         run: docker run --rm --network none -v "$PWD:/repo" -w /repo "$(sh tools/ci/image.sh name)" sh tools/test.sh
 
-  # 挑出要發布的檔，再把每個平台的程式、微服務放進去；打成一包給下面的檢查和發布用
+  # 挑出要發布的檔，再把每個平台的程式、Postgres 放進去；打成一包給下面的檢查和發布用
   # 打成 git（bundle），下面每台機器用 git clone 拿檔，跟使用者從市集裝外掛一樣（Claude Code 是 git clone 再複製）；
   # git 也會留住 Linux 的程式要的執行權限（GitHub 的成品上傳會弄丟）
   build:

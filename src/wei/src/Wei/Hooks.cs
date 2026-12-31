@@ -3,18 +3,13 @@ using System.Text.Json.Nodes;
 
 namespace Wei;
 
-/// <summary>接到的對話：這段對話的紀錄，和要跟著交給 Claude 的字</summary>
-internal sealed record Opened(Talk Talk, string Told);
-
-/// <summary>處理 Claude Code 的 hook：在各時間點交規則、記使用者的話、守住動工</summary>
+/// <summary>處理 Claude Code 的 hook：對話裡發生什麼就傳一筆給資料庫，照它判斷的回給 Claude</summary>
 internal sealed class Hooks(Place place, string mode)
 {
     private static readonly HashSet<string> Names = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"];
 
-    private readonly Handed handed = new(place);
-    private readonly Draft draft = new(place);
-    private readonly Gate gate = new(place, new Checks(place));
-    private readonly Rounds rounds = new(place, new Checks(place));
+    private readonly Rounds rounds = new(place);
+    private readonly Undone undone = new(Path.Combine(place.Data, Json.Text(place.Running, "undone_dir")), place.Running);
 
     /// <summary>處理一個 hook 事件：回應 Claude Code，沒做完的檢查下一句話補講；使用者移除了 wei 就把留下的刪掉</summary>
     public void Answer(JsonObject payload, Action<string> print)
@@ -27,14 +22,14 @@ internal sealed class Hooks(Place place, string mode)
         }
 
         var happening = new Happening(payload);
-        handed.Undone.Watch(happening.Id, Handled(happening) ? happening.Name : "", () => print(Handle(payload)));
+        undone.Watch(happening.Id, Handled(happening) ? happening.Name : "", () => print(Handle(payload)));
     }
 
     /// <summary>這個事件要不要處理：子 AI 裡的只處理用工具前後（門禁對子 AI 也要擋），其他是給主對話的</summary>
-    private bool Handled(Happening happening) => happening.Id.Length > 0 && Names.Contains(happening.Name)
+    private static bool Handled(Happening happening) => happening.Id.Length > 0 && Names.Contains(happening.Name)
         && (!happening.Inside || happening.Name.Contains("ToolUse", StringComparison.Ordinal));
 
-    /// <summary>處理事件：同一段對話一次做一個；使用者講話的時間用檔案時鐘記，之後跟別的檔比才準</summary>
+    /// <summary>處理事件：一種事件傳一種資料，服務關著、開不起來的不查、不擋</summary>
     public string Handle(JsonObject payload)
     {
         var happening = new Happening(payload);
@@ -43,201 +38,211 @@ internal sealed class Hooks(Place place, string mode)
             return Json.Line(new JsonObject());
         }
 
-        if (happening.Name == "SessionStart" || (happening.Name == "UserPromptSubmit" && mode != "said"))
+        var (id, name) = (happening.Id, happening.Name);
+        var drafts = place.In("drafts_dir");
+        var (draft, material, roles) = (Path.Combine(drafts, id + ".md"), Path.Combine(place.In("materials_dir"), id + ".md"), place.In("roles_file"));
+
+        JsonNode? Keep(string type, JsonObject? more = null)
         {
-            var part = int.Parse(mode, CultureInfo.InvariantCulture);
-            if (happening.Name == "UserPromptSubmit" && handed.Met(happening.Id, part))
+            var talk = more ?? [];
+            (talk["type"], talk["session"], talk["turn"], talk["inside"]) = (type, id, happening.Turn, happening.Inside);
+            if (happening.Call.Length > 0 && type != "failed")
             {
+                talk["call"] = happening.Call;
+            }
+
+            return place.Link.Ask(new JsonObject { ["ask"] = "keep", ["transcript"] = Json.Text(payload, "transcript_path"), ["talk"] = talk }).Done;
+        }
+
+        JsonArray Dirty() => rounds.Facts(id, Json.List(Json.Parse(Json.Value(place.Link.Ask(new JsonObject { ["ask"] = "left", ["talk"] = new JsonObject { ["session"] = id } }).Done, ""))));
+
+        string Resolved(string given) => Store.Read(place) is { } book ? Projects.Resolve(place, book, given, happening.Opened) : "";
+
+        switch (name)
+        {
+            case "SessionStart":
+            case "UserPromptSubmit" when mode != "said":
+            {
+                var part = int.Parse(mode, CultureInfo.InvariantCulture);
+                if (part == 0)
+                {
+                    var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    var folders = Json.Texts(place.Texts, "old_homes").Select(old => Path.Combine(home, old))
+                        .Concat(Json.Texts(place.Texts, "old_data").Select(old => Path.Combine(place.Data, "..", old)))
+                        .Concat(Json.Texts(place.Texts, "old_dirs").Select(old => Path.Combine(place.Data, old)));
+                    foreach (var folder in folders.Where(Directory.Exists))
+                    {
+                        Disk.DeleteFolder(folder);
+                    }
+
+                    foreach (var old in Json.Texts(place.Texts, "old_files"))
+                    {
+                        Disk.Delete(Path.Combine(place.Data, old));
+                    }
+
+                    var limit = DateTime.UtcNow.AddDays(-Json.Number(place.Running, "keep_days", 30));
+                    undone.Sweep(limit);
+                    Disk.Sweep(place.In("rounds_dir"), "*", limit);
+                }
+
+                if (name == "SessionStart" && place.Link.Closed)
+                {
+                    place.Link.Open();
+                }
+
+                var opened = Keep("open", new JsonObject { ["part"] = part, ["version"] = place.Version, ["places"] = Json.Array([draft, roles]), ["content"] = name == "SessionStart" ? Json.Text(payload, "source") : "said" });
+                return Json.Line(Reply.Told(name, Json.Text(opened, "told")) ?? []);
+            }
+
+            case "UserPromptSubmit":
+            {
+                var project = Resolved("");
+                var said = Keep("said", new JsonObject
+                {
+                    ["origin"] = happening.Typed.Length > 0 ? "user" : happening.Relayed ? "peer" : "system",
+                    ["projects"] = project.Length > 0 ? Json.Array([Projects.NameOf(Store.Read(place)!, project)]) : null,
+                    ["places"] = Json.Array([draft]),
+                    ["content"] = happening.Typed,
+                    ["item"] = undone.Left(id),
+                    ["transcript_from"] = Edge.Guard(() => new FileInfo(Json.Text(payload, "transcript_path")).Length, 0L),
+                });
+                return Json.Line(Reply.Told(name, said is null && !place.Link.Closed ? Reply.Fill(place.Say("untold"), ("sentence", place.Say("unopened"))) : Json.Text(said, "told")) ?? []);
+            }
+
+            case "PreToolUse":
+            {
+                JsonNode? judged = null;
+                JsonObject? answer = null;
+                if (happening.Own is { Length: > 0 } own)
+                {
+                    var given = Json.Text(happening.Input, "project");
+                    answer = Reply.Allow();
+                    if (Resolved(given) is { Length: > 0 } project)
+                    {
+                        judged = Keep(own.Replace("plan_", ""), new JsonObject
+                        {
+                            ["projects"] = Json.Array([Projects.NameOf(Store.Read(place)!, project)]),
+                            ["places"] = Json.Array([project]),
+                            ["features"] = Json.Array(new[] { Json.Text(happening.Input, "name"), Json.Text(happening.Input, "new_name") }.Concat(Json.Texts(happening.Input, "features")).Concat(Json.Texts(happening.Input, "names"))
+                                .Select(feature => feature.Trim()).Where(feature => feature.Length > 0)),
+                        });
+                    }
+                }
+                else if (!happening.Inside && ((happening.Writes && (Folder.Under(happening.Target, drafts) || Folder.Same(happening.Target, roles)))
+                    || (happening.Tool == "Read" && Folder.Under(happening.Target, place.In("materials_dir")))))
+                {
+                    answer = Reply.Allow();
+                }
+                else if (happening.Asks)
+                {
+                    judged = Keep("ask");
+                }
+                else if ((happening.Writes || happening.Runs) && Store.Read(place) is { } book)
+                {
+                    var target = happening.Writes && happening.Target.Length > 0 ? Commands.Full(happening.Target, happening.Cwd) : "";
+                    bool Temporary(string file) => Folder.Under(file, Path.GetTempPath()) || Folder.Under(file, "/tmp");
+                    var touching = new List<string>();
+                    foreach (var file in (happening.Runs ? Commands.Targets(happening.Command, happening.Cwd, happening.Tool == "PowerShell") : target.Length > 0 ? [target] : [])
+                        .Where(file => !Folder.Under(file, place.Data) && (Temporary(happening.Opened) || !Temporary(file))))
+                    {
+                        var project = Projects.Of(place, file, happening.Opened, () => book);
+                        var trying = new[] { project, Path.Combine(project, place.Say("private_dir")) }.Any(folder => Folder.Under(file, Path.Combine(folder, place.Say("trial_dir"))));
+                        if (project.Length > 0 && !trying && !touching.Exists(one => Folder.Same(one, project)))
+                        {
+                            touching.Add(project);
+                        }
+                    }
+
+                    var facts = new JsonArray();
+                    void Put(string look, string value) => facts.Add((JsonNode)new JsonObject { ["kind"] = "檔", ["file"] = target, ["name"] = target, ["look"] = look, ["value"] = value });
+                    if (target.Length > 0)
+                    {
+                        var beside = target.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ? Edge.Guard(() => Directory.GetFiles(Path.GetDirectoryName(target)!, "*.cs"), []).Select(Disk.Read) : [];
+                        Put("是產生出來的", Fact.Yes(Sources.Generated(target, Disk.Read(target), beside)));
+                        var root = Projects.Of(place, target, happening.Opened, () => book);
+                        if (root.Length > 0 && !Folder.Under(target, place.Data) && string.Equals(Folder.Name(target), place.Say("plan_file"), StringComparison.OrdinalIgnoreCase))
+                        {
+                            Put("寫成檔的 PLAN，改用", $"plan_save、plan_edit（project 寫 {root}）");
+                        }
+
+                        if (Projects.SplitOf(place, target) is { } split && Folder.Under(target, split.Public))
+                        {
+                            var parts = Folder.Parts(target)[Folder.Parts(split.Public).Length..];
+                            var moved = Path.Combine([split.Private, .. parts]);
+                            if (parts.Length > 0 && Json.Texts(place.Texts, "private_cells").Contains(parts[0]))
+                            {
+                                Put("不能給人看的，改寫到", moved);
+                            }
+                            else if (parts.Length >= 3 && parts[0] == place.Say("products_dir") && !File.Exists(target))
+                            {
+                                var declared = Disk.Json(Path.Combine(split.Public, place.Say("products_dir"), parts[1], place.Say("product_file")));
+                                var allowed = parts.Length == 3
+                                    ? Json.Texts(place.Texts, "product_files")
+                                    : [.. Disk.Folders(Path.Combine(split.Public, place.Say("deploy_dir"))).Select(Folder.Name), .. Json.Pairs(Json.Field(declared, "deploy")).Select(pair => pair.Key)];
+                                Put("這一格不放的，改寫到", allowed.Contains(parts[2]) ? "" : moved);
+                            }
+                        }
+                    }
+
+                    if (touching.Count > 0 || facts.Any(fact => Json.Text(fact, "value").Length > 0))
+                    {
+                        var kept = touching.ConvertAll(project => Projects.Kept(book, project));
+                        judged = Keep("write", new JsonObject
+                        {
+                            ["projects"] = Json.Array(kept.Select(project => Projects.NameOf(book, project))), ["places"] = Json.Array(kept),
+                            ["item"] = target.Length > 0 ? target : null, ["facts"] = Json.Line(facts),
+                        });
+                    }
+
+                    if (Json.Text(judged, "denied").Length == 0)
+                    {
+                        rounds.Remember(id, touching.Append(Projects.RootOf(place, Path.Combine(happening.Opened, "x"))).Where(project => project.Length > 0).DistinctBy(Folder.Key));
+                    }
+                }
+
+                answer = Json.Text(judged, "denied") is { Length: > 0 } denied ? Reply.Deny(denied) : answer;
+                return Json.Line(Reply.With(answer, name, Json.Text(judged, "told")) ?? []);
+            }
+
+            case "PostToolUse" when happening is { Tool: "Write", Inside: false } && Folder.Under(happening.Target, drafts):
+            {
+                var judged = Keep("draft", new JsonObject { ["content"] = Disk.Read(happening.Target), ["places"] = Json.Array([material, roles]), ["facts"] = Json.Line(Dirty()) });
+                if (judged is not null)
+                {
+                    Disk.Write(material, Json.Text(judged, "material"));
+                    Disk.Delete(happening.Target);
+                }
+
+                return Json.Line(Reply.Told(name, Json.Text(judged, "told")) ?? []);
+            }
+
+            case "PostToolUse":
+            {
+                var judged = Keep(happening.Own is { Length: > 0 } own ? own.Replace("plan_", "") : "write", new JsonObject { ["done"] = true });
+                return Json.Line(Reply.Instead(Reply.Told(name, Json.Text(judged, "told")), Json.Text(judged, "instead")) ?? []);
+            }
+
+            case "PostToolUseFailure":
+                return Json.Line(Reply.Told(name, Json.Text(Keep("failed"), "told")) ?? []);
+
+            case "Stop":
+            {
+                var judged = Keep("reply", new JsonObject { ["content"] = Json.Text(payload, "last_assistant_message"), ["facts"] = Json.Line(Dirty()) });
+                if (Json.Text(judged, "denied") is { Length: > 0 } denied)
+                {
+                    return Json.Line(Reply.Block(Reply.Joined(Json.Text(judged, "told"), denied)));
+                }
+
+                rounds.Forget(id);
                 return Json.Line(new JsonObject());
             }
 
-            if (part == 0)
-            {
-                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                var folders = Json.Texts(place.Texts, "old_homes").Select(name => Path.Combine(home, name))
-                    .Concat(Json.Texts(place.Texts, "old_data").Select(name => Path.Combine(place.Data, "..", name)))
-                    .Concat(Json.Texts(place.Texts, "old_dirs").Select(name => Path.Combine(place.Data, name)));
-                foreach (var folder in folders.Where(Directory.Exists))
-                {
-                    Disk.DeleteFolder(folder);
-                }
-
-                foreach (var name in Json.Texts(place.Texts, "old_files"))
-                {
-                    Disk.Delete(Path.Combine(place.Data, name));
-                }
-
-                handed.Sweep();
-                Disk.Sweep(place.Talks, "*.json", handed.Limit);
-                Disk.Sweep(place.In("heard_dir"), "*.json", handed.Limit);
-                Disk.Sweep(place.In("panes_dir"), "*.json", handed.Limit);
-                rounds.Sweep(handed.Limit);
-                if (happening.Name == "SessionStart")
-                {
-                    Store.Held(place, () =>
-                    {
-                        var talk = Talk.Of(place, happening.Id);
-                        talk.Project = Rule.First(talk.Project, happening.Opened);
-                        if (Json.Text(happening.Payload, "source") is "compact" or "clear")
-                        {
-                            talk.Looked.Clear();
-                            talk.Got.Clear();
-                        }
-
-                        talk.Write(place, happening.Id);
-                        return true;
-                    });
-                }
-            }
-
-            handed.Mark(happening.Id, part);
-            return Json.Line(Reply.Told(happening.Name, new Rules(place).Parts(happening.Id).ElementAtOrDefault(part) ?? "") ?? []);
+            default:
+                Disk.Delete(draft);
+                Disk.Delete(material);
+                rounds.Forget(id);
+                undone.Forget(id);
+                return Json.Line(new JsonObject());
         }
-
-        var reply = Store.Held(place, () =>
-        {
-            switch (happening.Name)
-            {
-                case "UserPromptSubmit":
-                {
-                    var (talk, told) = Open(happening);
-                    talk.Project = Rule.First(talk.Project, happening.Opened);
-                    talk.Started = true;
-                    var begins = happening.Turn.Length == 0 || happening.Turn != talk.Turn;
-                    talk.Turn = happening.Turn;
-                    var asked = "";
-                    if (happening.Typed.Length == 0)
-                    {
-                        gate.Others(happening.Id, talk, happening.Relayed, begins);
-                    }
-                    else
-                    {
-                        var length = Edge.Guard(() => new FileInfo(Json.Text(happening.Payload, "transcript_path")).Length, 0L);
-                        talk.Write(place, happening.Id);
-                        var written = Disk.Changed(Talk.PathOf(place, happening.Id));
-                        var time = written > DateTime.UtcNow.AddMinutes(-1) ? written : DateTime.UtcNow;
-                        var arrival = new Arrival(happening.Prompt, time.Ticks, DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture), length);
-                        if (begins && happening.Turn.Length > 0)
-                        {
-                            talk.Arrival = arrival;
-                        }
-                        else
-                        {
-                            asked = Heard(happening.Id, talk, arrival);
-                        }
-
-                        asked = Reply.Joined(asked, gate.Similar(happening), rounds.Late(happening, talk), handed.Owed.Untold(happening.Id),
-                            Reply.Fill(place.Say("draft_first"), ("draft", draft.PathOf(happening.Id))));
-                    }
-
-                    talk.Write(place, happening.Id);
-                    var failed = place.Failed.Length > 0 && !place.Link.Closed ? handed.Owed.Ask(happening.Id, "failed", place.Failed) : "";
-                    var moment = rounds.Moment(happening, talk, new Fact("說話", "", "這一輪", "", "使用者送出一句話", happening.Typed));
-                    return Reply.Told(happening.Name, Reply.Joined(told, asked, failed, handed.Undone.Tell(happening.Id), moment));
-                }
-
-                case "PreToolUse":
-                    return Before(happening);
-
-                case "PostToolUse":
-                {
-                    var (talk, answered) = Open(happening);
-                    var (told, instead) = ("", "");
-                    if (draft.Written(happening) && !happening.Inside)
-                    {
-                        var text = Disk.Read(happening.Target);
-                        told = Reply.Joined(draft.Collide(happening, talk, happening.Target), rounds.Drafted(happening, talk, text));
-                    }
-                    else if (happening.Own.Length > 0)
-                    {
-                        instead = gate.Trimmed(happening, talk);
-                        told = gate.AfterPlan(happening, talk);
-                    }
-                    else
-                    {
-                        gate.AfterFile(happening, talk);
-                    }
-
-                    talk.Write(place, happening.Id);
-                    return Reply.Instead(Reply.Told(happening.Name, Reply.Joined(answered, told)), instead);
-                }
-
-                case "PostToolUseFailure":
-                    return Failed(happening);
-
-                case "Stop":
-                {
-                    var (talk, told) = Open(happening);
-                    var why = rounds.Done(happening, talk);
-                    gate.Replied(happening, talk);
-                    if (told.Length > 0 && why.Length == 0)
-                    {
-                        Gate.Unheard(talk);
-                    }
-
-                    talk.Write(place, happening.Id);
-                    return why.Length > 0 ? Reply.Block(Reply.Joined(told, why)) : null;
-                }
-
-                default:
-                {
-                    draft.Forget(happening.Id);
-                    rounds.Forget(happening.Id);
-                    handed.Unmark(happening.Id);
-                    return null;
-                }
-            }
-        });
-        return Json.Line(reply ?? []);
-    }
-
-    /// <summary>這段對話的紀錄。開始這一輪的那句話還沒認出是誰送的，先認：使用者打的就記下來，交回要 Claude 怎麼看這句話；程式自己送的不算他講的</summary>
-    private Opened Open(Happening happening)
-    {
-        var talk = Talk.Of(place, happening.Id);
-        var arrival = talk.Arrival;
-        talk.Arrival = Arrival.None;
-        if (arrival.Prompt.Length == 0)
-        {
-            return new Opened(talk, "");
-        }
-
-        if (Transcript.Automatic(Json.Text(happening.Payload, "transcript_path"), arrival.From, talk.Turn))
-        {
-            gate.Others(happening.Id, talk, false, true);
-            return new Opened(talk, "");
-        }
-
-        return new Opened(talk, Heard(happening.Id, talk, arrival));
-    }
-
-    /// <summary>這句話是使用者打的：講給他看過、還沒確定的功能，Claude 會看這句話是不是同意</summary>
-    private string Heard(string id, Talk talk, Arrival arrival)
-    {
-        (talk.Prompt, talk.Iso, talk.Time) = (Words.OwnWords(arrival.Prompt), arrival.Iso, arrival.Time);
-        return gate.Typed(id, talk);
-    }
-
-    /// <summary>用工具之前：不該做的擋下，該做的交給 Claude 用得到的規則</summary>
-    private JsonObject? Before(Happening happening)
-    {
-        var (talk, told) = Open(happening);
-        var own = happening.Own.Length > 0 || draft.Own(happening);
-        var denied = happening.Own.Length > 0 ? gate.BeforePlan(happening, talk) : own ? "" : gate.BeforeFile(happening, talk);
-        if (denied.Length == 0 && !own && talk.Started)
-        {
-            denied = rounds.Before(happening, talk, gate.Touching(happening));
-        }
-
-        talk.Write(place, happening.Id);
-        return Reply.With(denied.Length > 0 ? Reply.Deny(denied) : own ? Reply.Allow() : null, happening.Name, told);
-    }
-
-    /// <summary>工具沒做成：這一輪第一次沒做成時，交出找原因的那幾句</summary>
-    private JsonObject? Failed(Happening happening)
-    {
-        var (talk, told) = Open(happening);
-        talk.Write(place, happening.Id);
-        return Reply.Told(happening.Name, Reply.Joined(told, rounds.Moment(happening, talk, new Fact("指令", "", "這一輪", "", "第一次失敗", "是"))));
     }
 }

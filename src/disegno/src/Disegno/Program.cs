@@ -71,7 +71,7 @@ internal sealed class Hook
         text = Disk.Json(Path.Combine(Root, "text", "disegno.json"));
         run = Disk.Json(Path.Combine(Root, "text", "running.json"));
         owed = new(Path.Combine(data, Json.Text(run, "tell_dir")), run);
-        undone = new(Path.Combine(data, Json.Text(run, "undone_dir")), run, owed);
+        undone = new(Path.Combine(data, Json.Text(run, "undone_dir")), run);
     }
 
     private string Library => Path.Combine(Root, Json.Text(text, "library"));
@@ -129,7 +129,7 @@ internal sealed class Hook
                             Disk.DeleteFolder(SessionFolder(payload));
                         }
 
-                        Edge.Guard(() => Removal.Keep(Installed, data, ""));
+                        Edge.Guard(() => Removal.Keep(Installed, data));
                         var limit = DateTime.UtcNow.AddDays(-(int)run!["keep_days"]!);
                         Disk.Sweep(Running, "*", limit);
                         undone.Sweep(limit);
@@ -143,7 +143,8 @@ internal sealed class Hook
                         pointer = Json.Text(text, "pointer").Replace("{{rules}}", string.Join("\n", RulePaths.Select(path => "* " + path))).Replace("{{library}}", Library);
                     }
 
-                    var told = string.Join("\n\n", new[] { untold, pointer, name == "UserPromptSubmit" ? undone.Tell(session) : "" }.Where(one => one.Length > 0));
+                    var left = name == "UserPromptSubmit" ? undone.Left(session) : "";
+                    var told = string.Join("\n\n", new[] { untold, pointer, left.Length > 0 ? owed.Ask(session, "undone", left) : "" }.Where(one => one.Length > 0));
                     if (told.Length > 0)
                     {
                         answer["hookSpecificOutput"] = new JsonObject { ["hookEventName"] = name, ["additionalContext"] = told };

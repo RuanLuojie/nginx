@@ -2,7 +2,7 @@
 // 用法：node tools/conversations.js [release]（只讀 Claude Code 自己的紀錄，不改任何東西、不送訊息）
 // 寫了 release（發布前 tools/prepush.sh 會寫）：這台裝著、啟用的每個外掛，檔都要跟這次要推的一樣，不一樣就不算確認過。
 // 一段對話什麼時候換到這一版：每段對話底下都有自己的 wei 程式（面板、工具用的），換版時 Claude Code 會關掉舊的、開新版的；有這一版的，就是換過來了。
-// 換過來的時間取最早的：那幾支什麼時候開的，或 wei 記的「這一版的規則交到這段對話」的時間；因為 PLAN 一改，面板那一支就重開，只看它時間會一直往後跳。
+// 換過來的時間取最早的那一支什麼時候開的，因為 PLAN 一改，面板那一支就重開，只看它時間會一直往後跳。
 // 正在跑的那一輪照舊版跑完，對話閒下來才換。
 // 停用的外掛不用換到這一版、不用交規則。
 // 每段每種訊息一行：對話｜換到這一版的時間｜之後第一則訊息（時間、誰送的）｜規則。
@@ -19,14 +19,15 @@ const installed = JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'install
 const read = file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 const clock = time => new Date(time).toLocaleTimeString('zh-TW', { hour12: false });
 
-// 每個外掛：裝在哪、哪一版、每段對話要有幾筆「這一版交過了」的紀錄（wei 是每個 hook 一筆）
+// 每個外掛：裝在哪、哪一版；「這一版交過了」寫成檔的（disegno），每段對話要有幾筆；wei 記在自己的資料庫，直接看規則的原文有沒有到
 const plugins = market.plugins.map(({ name }) => {
   const [{ installPath, version }] = installed[`${name}@${market.name}`];
   const hooks = JSON.parse(fs.readFileSync(path.join(installPath, 'hooks', 'hooks.json'), 'utf8')).hooks;
   const running = JSON.parse(fs.readFileSync(path.join(installPath, 'text', 'running.json'), 'utf8')).dir;
   // 交規則的 hook：最後一個參數是第幾份（數字）；別的 hook 不交規則
   const parts = hooks.UserPromptSubmit.flatMap(group => group.hooks).filter(hook => /^\d+$/.test(hook.args[hook.args.length - 1])).length;
-  return { name, installPath, version, parts, marks: path.join(home, 'plugins', 'data', `${name}-${market.name}`, running) };
+  const data = path.join(home, 'plugins', 'data', `${name}-${market.name}`);
+  return { name, installPath, version, data, parts: running ? parts : 0, marks: running ? path.join(data, running) : '' };
 });
 
 // 停用的外掛對話不會載入，只看有啟用的
@@ -40,15 +41,12 @@ function conversations() {
     : execFileSync('sh', ['-c', 'now=$(date +%s); ps -eo pid=,ppid=,etimes=,args= | while read -r pid parent age words; do echo "$pid $parent $((now - age))000 $words"; done'], { encoding: 'utf8' });
   const running = lines.split('\n').map(line => line.trim().match(/^(\d+) (\d+) (\d+) (.*)$/)).filter(Boolean)
     .map(([, pid, parent, born, words]) => ({ pid, parent, born: Number(born), words }));
-  const { version, marks } = plugins.find(plugin => plugin.name === 'wei');
+  const { version } = plugins.find(plugin => plugin.name === 'wei');
   return running.map(({ pid, words }) => {
     const session = ['session-id', 'resume'].map(from => words.match(new RegExp(`--${from}[= ]+"?([0-9a-f]{8}-[0-9a-f-]{27})`))).find(Boolean);
     const own = running.filter(one => one.parent === pid && one.words.replace(/\\/g, '/').includes(`/${version}/bin/wei`));
     if (!session) return null;
-    const mark = path.join(marks, session[1]);
-    // 那則訊息先記進紀錄，hook 才交規則，所以往前算 5 秒（跟下面看「一起交的」同一個範圍）
-    const given = read(mark) === version ? [fs.statSync(mark).mtimeMs - 5000] : [];
-    return { session: session[1], since: own.length ? Math.min(...own.map(one => one.born), ...given) : 0 };
+    return { session: session[1], since: own.length ? Math.min(...own.map(one => one.born)) : 0 };
   }).filter(Boolean);
 }
 
@@ -109,18 +107,21 @@ function after(session, since) {
   return [...found.values()];
 }
 
-// 規則到了沒：每個外掛的紀錄都寫著這一版，而且 wei 這一版的每一條規則，原文都在 Claude 讀得到的字裡
+// wei 這一版的每一條規則：問它的服務
+const wei = plugins.find(plugin => plugin.name === 'wei');
+const bodies = JSON.parse(execFileSync(path.join(wei.installPath, 'bin', process.platform === 'win32' ? 'wei.exe' : 'wei'), ['ask'],
+  { input: JSON.stringify({ ask: 'rules' }), env: { ...process.env, CLAUDE_PLUGIN_ROOT: wei.installPath, CLAUDE_PLUGIN_DATA: wei.data }, encoding: 'utf8' })).done;
+
+// 規則到了沒：寫成檔的紀錄都是這一版，而且 wei 這一版的每一條規則，原文都在 Claude 讀得到的字裡
 function rules(session, given) {
   const unmarked = used.flatMap(plugin => Array.from({ length: plugin.parts }, (_, part) => path.join(plugin.marks, session + (part ? '.' + part : '')))
     .filter(mark => read(mark) !== plugin.version).map(() => plugin.name));
   const plain = text => String(text).replace(/\r\n/g, '\n').trim();
   const reachable = given.map(plain).join('\n');
-  const folder = path.join(plugins.find(plugin => plugin.name === 'wei').installPath, 'rules');
-  const files = fs.readdirSync(folder).filter(name => name.endsWith('.md'));
-  const absent = files.filter(name => !reachable.includes(plain(fs.readFileSync(path.join(folder, name), 'utf8'))));
+  const absent = bodies.filter(rule => !reachable.includes(plain(rule.body))).map(rule => rule.name);
   const problems = [...new Set(unmarked)].map(name => name + ' 沒有這一版的紀錄').concat(absent.length ? ['Claude 讀不到 ' + absent.join('、')] : []);
   if (problems.length) return { ok: false, text: '沒到（' + problems.join('；') + '）' };
-  return { ok: true, text: `到了（${files.length} 條規則都在）` };
+  return { ok: true, text: `到了（${bodies.length} 條規則都在）` };
 }
 
 (() => {

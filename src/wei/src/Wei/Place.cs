@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace Wei;
 
-/// <summary>wei 用到的位置：外掛資料夾（程式、規則、模型、給 Claude 的字）、資料資料夾（這台電腦跑起來的紀錄）</summary>
+/// <summary>wei 用到的位置：外掛資料夾（程式、模型、文字檔）、資料資料夾（這台電腦跑起來的紀錄）</summary>
 internal sealed class Place
 {
     readonly Lazy<JsonNode?> texts, running;
@@ -25,13 +25,13 @@ internal sealed class Place
 
     public string Data { get; }
 
-    /// <summary>給 Claude 的字和資料夾名字（text/wei.json）</summary>
+    /// <summary>資料夾和檔的名字、連不到服務時的字（text/wei.json）</summary>
     public JsonNode? Texts => texts.Value;
 
-    /// <summary>同市集的外掛互相看有沒有啟動、要告訴使用者的字（text/running.json）</summary>
+    /// <summary>檢查沒做完時要告訴使用者的字（text/running.json）</summary>
     public JsonNode? Running => running.Value;
 
-    /// <summary>取固定文字：給 Claude 的字集中放在文字檔</summary>
+    /// <summary>取固定文字：名字和字集中放在文字檔</summary>
     public string Say(string name) => Json.Text(Texts, name);
 
     /// <summary>取資料夾位置：資料放哪裡由文字檔決定</summary>
@@ -52,7 +52,6 @@ internal sealed class Place
     /// <summary>這一版：外掛宣告檔寫的版本</summary>
     public string Version => Installed.VersionOf(Plugin);
 
-    public string Talks => Path.Combine(Data, "talks");
     public string Log => Path.Combine(Data, "wei.log");
     public string Model => Path.Combine(Plugin, "model");
     public string Text => Path.Combine(Plugin, "text");

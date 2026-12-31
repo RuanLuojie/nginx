@@ -1,9 +1,8 @@
-using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace Wei;
 
-/// <summary>PLAN 的一筆：專案、功能、項目名稱、內容</summary>
+/// <summary>PLAN 的一筆：哪個專案、哪個功能、哪個項目</summary>
 internal sealed class Row
 {
     /// <summary>每個專案都要照做的，專案寫這個</summary>
@@ -11,23 +10,13 @@ internal sealed class Row
     /// <summary>功能的目的那一筆，項目名稱寫這個</summary>
     public const string Purpose = "目的";
 
-    public int Id { get; init; }
     public string Project { get; init; } = "";
     public string Feature { get; init; } = "";
     public string Item { get; init; } = "";
-    public string Content { get; init; } = "";
-    public string Confirmed { get; init; } = "";
-    public string Updated { get; init; } = "";
     /// <summary>這一筆的功能的目的</summary>
     public string Aim { get; init; } = "";
     /// <summary>這一筆的功能，每一筆使用者都同意了</summary>
     public bool Settled { get; init; }
-
-    /// <summary>給 Claude 看的一行：每一種查詢交出的都是這幾欄</summary>
-    public string Render() => string.Join("｜", "#" + Id, Project, Feature, Item, Content, Confirmed.Length > 0 ? Minute(Confirmed) : "還沒定", Minute(Updated));
-
-    /// <summary>時間寫到分鐘：這台電腦的時間</summary>
-    private static string Minute(string time) => DateTimeOffset.Parse(time, CultureInfo.InvariantCulture).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 
     /// <summary>同一個名稱：不分大小寫</summary>
     public static bool Alike(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -35,13 +24,9 @@ internal sealed class Row
     /// <summary>讀回一筆：微服務送來的</summary>
     public static Row FromJson(JsonNode? node) => new()
     {
-        Id = Json.Number(node, "id", 0),
         Project = Json.Text(node, "project"),
         Feature = Json.Text(node, "feature"),
         Item = Json.Text(node, "item"),
-        Content = Json.Text(node, "content"),
-        Confirmed = Json.Text(node, "confirmed_at"),
-        Updated = Json.Text(node, "updated_at"),
         Aim = Json.Text(node, "purpose"),
         Settled = Json.Flag(node, "settled"),
     };
@@ -77,21 +62,11 @@ internal static class Store
         return place.Kept;
     }
 
-    /// <summary>讀整份 PLAN：服務沒開時當空的，流程不中斷</summary>
-    public static Book ReadOrEmpty(Place place) => Read(place) ?? new Book();
-
     /// <summary>改 PLAN：交回被擋下的原因，沒擋是空的</summary>
     public static string Write(Place place, JsonObject request)
     {
         var (done, failed) = place.Link.Ask(request);
         place.Forget();
         return failed.Length > 0 ? failed : Json.Text(done, "why");
-    }
-
-    /// <summary>一次做一件：同一份資料的好幾支 hook 同時跑（例：一次讀好幾個檔）時，一支改完紀錄下一支才讀；上一支做到一半停掉就接著做</summary>
-    public static T Held<T>(Place place, Func<T> work)
-    {
-        using var only = new Turn(place.Installed.Address + "-talks");
-        return work();
     }
 }

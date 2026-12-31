@@ -118,7 +118,7 @@ internal sealed partial class Sources
         {
             if (holds)
             {
-                facts.Add(new Fact("寫檔", file, kind, name, look, value, at.ToString()));
+                facts.Add(new Fact(file, kind, name, look, value, at.ToString()));
             }
         }
 

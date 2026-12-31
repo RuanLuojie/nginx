@@ -69,7 +69,7 @@ step "Windows｜編 wei 的測試" dotnet build -c Release "$tests/wei"
 step "Windows｜挑出要發布的檔" bash tools/release.sh $release
 step "Windows｜編 wei" sh tools/program.sh wei windows-x64 win-x64 $release/src/wei
 step "Windows｜編 disegno" sh tools/program.sh disegno windows-x64 win-x64 $release/src/disegno
-step "Windows｜編 wei 的微服務" bash tools/wei/service.sh $release/src/wei win-x64
+step "Windows｜放 wei 的 Postgres" bash tools/wei/service.sh $release/src/wei win-x64
 mkdir -p "$out/postgres" && /c/Windows/System32/tar.exe -xf $release/src/wei/service/postgres-win-x64.zip -C "$(cygpath -w "$out/postgres")"
 WEI_POSTGRES=$(cygpath -m "$out/postgres") && export WEI_POSTGRES
 step "Windows｜wei 這個平台的檢查" capped node tools/wei/check.js $release/src/wei windows-x64 &

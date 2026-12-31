@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
 namespace Shared;
@@ -11,18 +10,11 @@ internal static class Removal
 {
     private static readonly string[] Changing = ["uninstall", "remove", "rm", "install", "i", "update", "marketplace"];
 
-    /// <summary>資料還留著的記號：Claude 刪資料時一起刪掉，使用者選了留資料就還在；內容是接過來的那一份舊資料的指紋，沒有舊資料的是空的</summary>
+    /// <summary>資料還留著的記號：Claude 刪資料時一起刪掉，使用者選了留資料就還在</summary>
     public static string Mark(string data) => Path.Combine(data, ".installed");
 
-    /// <summary>寫記號：正在寫的那一刻 Claude 要刪，也刪得掉；換指紋時記號已經被刪了，不再放回去</summary>
-    public static void Remember(string data, string print, FileMode mode)
-    {
-        using var writer = new StreamWriter(new FileStream(Mark(data), mode, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete));
-        writer.Write(print);
-    }
-
     /// <summary>放好記號：外掛還裝著、還沒有記號就放；放的時候剛好被移除就拿掉</summary>
-    public static void Keep(Installed installed, string data, string print)
+    public static void Keep(Installed installed, string data)
     {
         if (installed.Removed || File.Exists(Mark(data)))
         {
@@ -30,16 +22,12 @@ internal static class Removal
         }
 
         Directory.CreateDirectory(data);
-        Remember(data, print, FileMode.Create);
+        new FileStream(Mark(data), FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete).Dispose();
         if (installed.Removed)
         {
             File.Delete(Mark(data));
         }
     }
-
-    /// <summary>舊版資料的指紋：跟記號裡的一樣，才確定每一筆都接進資料庫了</summary>
-    public static string Print(string old) => Convert.ToHexString(SHA256.HashData(!Directory.Exists(old) ? [] :
-        [.. Directory.GetFiles(old, "*.json").Order(StringComparer.Ordinal).SelectMany(file => SHA256.HashData(File.ReadAllBytes(file)))]));
 
     /// <summary>開始清理：交給一支獨立的程式做，關掉對話、關掉服務都不會停在一半；Claude 正在刪資料，這裡不碰資料資料夾；正在關的服務先等它關好；old 是舊版的資料放在哪裡，沒有的是空的</summary>
     public static void Clean(Installed installed, string data, string old, string tool, int closing = 0)
@@ -59,7 +47,7 @@ internal static class Removal
             $back = $list.plugins.{{Quoted(Path.GetFileName(programs) + "@" + Path.GetFileName(Path.GetDirectoryName(programs)))}}
             $kept = Test-Path -LiteralPath {{Quoted(Mark(data))}}
             if (-not $list.plugins -or ($back -and $kept)) { $only.ReleaseMutex(); exit }
-            while ($running = Get-CimInstance Win32_Process | Where-Object { $path = "$($_.ExecutablePath)", "$($_.CommandLine)".TrimStart('"').Replace('/', '\') | Where-Object { $_ } | Select-Object -First 1; $path -and ((-not $back -and $path.StartsWith($programs + '\', 'OrdinalIgnoreCase')) -or $path.StartsWith($data + '\', 'OrdinalIgnoreCase')) }) { Stop-Process -Force -Id $running.ProcessId; Wait-Process -Id $running.ProcessId }
+            while ($running = Get-CimInstance Win32_Process | Where-Object { $path = "$($_.ExecutablePath)", "$($_.CommandLine)".TrimStart('"').Replace('/', '\') | Where-Object { $_ } | Select-Object -First 1; $path -and ((-not $back -and $path.StartsWith($programs + '\', 'OrdinalIgnoreCase')) -or $path.StartsWith($data + '\', 'OrdinalIgnoreCase') -or "$($_.CommandLine)".Contains({{Quoted($"\"serve\" \"{Path.GetFullPath(data)}\"")}})) }) { Stop-Process -Force -Id $running.ProcessId; Wait-Process -Id $running.ProcessId }
             function Clear-Folder($folder) { while (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force; if (Test-Path -LiteralPath $folder) { Start-Sleep -Milliseconds 200 } } }
             if ($back) { Clear-Folder $data; $only.ReleaseMutex(); exit }
             $folders = $programs, (Join-Path $data 'service')
@@ -67,10 +55,7 @@ internal static class Removal
             $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
             Invoke-CimMethod -Namespace root/cimv2 -ClassName StdRegProv -MethodName DeleteValue -Arguments @{ hDefKey = [uint32]2147483651; sSubKeyName = "$user\Software\Microsoft\Windows\CurrentVersion\Run"; sValueName = {{Quoted(name)}} } | Out-Null
             foreach ($folder in $folders) { Clear-Folder ($folder + '.removed') }
-            if ($kept) {
-                if ((Get-Content -Raw -LiteralPath {{Quoted(Mark(data))}}) -eq {{Quoted(Print(old))}}) { Get-ChildItem -LiteralPath $old -File -Force | Remove-Item -Force }
-            }
-            else {
+            if (-not $kept) {
                 foreach ($folder in $data, $old | Where-Object { $_ }) { Clear-Folder $folder }
             }
             $market = Split-Path -LiteralPath $programs
@@ -166,14 +151,7 @@ internal static class Removal
             }
 
             Delete(trash);
-            if (kept)
-            {
-                if (File.ReadAllText(Mark(data)) == Print(old))
-                {
-                    Array.ForEach(Directory.GetFiles(old), File.Delete);
-                }
-            }
-            else
+            if (!kept)
             {
                 Delete(data);
                 Delete(old);
@@ -184,8 +162,10 @@ internal static class Removal
                 Delete(market);
             }
 
-            File.Delete(name);
-            File.Delete(name + "-talks.lock");
+            foreach (var left in new[] { "", ".lock", "-opening.lock", "-talks.lock" })
+            {
+                File.Delete(name + left);
+            }
         }
         else if (!kept)
         {
@@ -194,14 +174,15 @@ internal static class Removal
         }
     }
 
-    /// <summary>從這個資料夾開起來的程式：別的使用者的看不到，不算</summary>
+    /// <summary>從這個資料夾開起來的程式，和管這份資料的微服務：別的使用者的看不到，不算</summary>
     public static List<Process> Within(string folder) => [.. Process.GetProcesses().Where(process =>
     {
         try
         {
-            return process.Id != Environment.ProcessId && process.MainModule?.FileName.StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) == true;
+            return process.Id != Environment.ProcessId && (process.MainModule?.FileName.StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) == true
+                || (OperatingSystem.IsLinux() && File.ReadAllText($"/proc/{process.Id}/cmdline").Split('\0') is [_, "serve", var served, ..] && served == Path.GetFullPath(folder)));
         }
-        catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException)
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
             return false;
         }

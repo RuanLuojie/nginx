@@ -1,7 +1,7 @@
 {
   "name": "wei",
   "displayName": "wei（唯、為、way）",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "wei：讓 Claude 照作者的思維做事：你講的需求存成 PLAN，你同意了才動工，用到時交給 Claude，對話旁邊隨時看得到；每次回覆你之前先檢查一遍。",
   "author": {
     "name": "RuanLuojie",

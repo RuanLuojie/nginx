@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- wei 的程式：hook、給 Claude 的工具、面板的查詢都是這一支，PLAN 都問微服務；每種電腦各編一支直接能跑的（NativeAOT），不用另外裝 .NET -->
+  <!-- wei 的程式，只有這一支：hook、給 Claude 的工具、面板的查詢、這台電腦共用的微服務；每種電腦各編一支直接能跑的，.NET 包在裡面，不用另外裝 -->
   <PropertyGroup>
     <!-- 開機時由 Windows 直接開，不跳出黑色視窗；hook、工具、面板都用接好的輸入輸出叫它，不受影響 -->
     <OutputType Condition="$(RuntimeIdentifier.StartsWith('win'))">WinExe</OutputType>
@@ -11,22 +11,47 @@
     <AssemblyName>wei</AssemblyName>
     <RootNamespace>Wei</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <OptimizationPreference>Speed</OptimizationPreference>
-    <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <!-- 交出去的那一支：全部包成一個檔、先編好機器碼（開得快）、用不到的拿掉（GitHub 一個檔最多 100 MB） -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- 看得懂 C# 的程式：拆出類別、方法、註解，拿規則去比 -->
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <!-- PLAN 的資料庫：Design 只有從資料庫產生模型時用，不跟著交出去 -->
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.4" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="Pgvector.EntityFrameworkCore" Version="0.3.0" />
+    <!-- 算一句話的意思 -->
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
+    <PackageReference Include="System.Numerics.Tensors" Version="9.0.0" />
+    <TrimmableAssembly Include="Microsoft.CodeAnalysis;Microsoft.CodeAnalysis.CSharp;Google.Protobuf;Microsoft.ML.Tokenizers;System.Numerics.Tensors" />
+    <TrimmerRootDescriptor Include="trimming.xml" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- 每個外掛都用的程式：讀寫檔案、看外掛還在不在、移除之後的清理、欠使用者的話、看指令寫到哪些檔 -->
     <Compile Include="$(MSBuildThisFileDirectory)../../../shared/*.cs" LinkBase="Shared" />
     <Using Include="Shared" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 建資料庫的 SQL：包在程式裡，程式照它建表、改表 -->
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../../database/Postgres/**/*.sql" LogicalName="%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

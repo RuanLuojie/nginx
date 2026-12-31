@@ -12,7 +12,7 @@ const view = atom({ plugin: 'wei', key: 'view' } as const, { rows: null, project
 
 /** 問 wei 的服務一件事：答案多長都收得完 */
 const ask = async <T,>($: EngineInterface, request: { ask: 'rows' | 'find' | 'wait'; project?: string; sentence?: string; limit?: number; version?: string }): Promise<T> => {
-  const env = { ...(await $.process.hookEnv()), WEI_PANE: await $.session.id() }
+  const env = await $.process.hookEnv()
   let answer = ''
   for await (const { stream, text } of $.process.spawn({ argv: [`${$.plugin.root}/bin/wei`, 'ask'], env, input: JSON.stringify(request) })) {
     if (stream === 'stdout') answer += text

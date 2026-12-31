@@ -156,8 +156,8 @@ internal sealed partial class Schemas
     /// <summary>取檔案所屬資料庫：依路徑歸類</summary>
     static string DbOf(string file) => Home().Match(file).Groups[1].Value;
 
-    /// <summary>取檔案所屬結構：沒寫時算 public</summary>
-    static string SchemaOf(string file) => Rule.First(Home().Match(file).Groups[2].Value, "public");
+    /// <summary>取檔案所屬結構：沒寫時算 dbo</summary>
+    static string SchemaOf(string file) => Rule.First(Home().Match(file).Groups[2].Value, "dbo");
 
     /// <summary>這一句開了什麼：種類、主題、名稱；不是在開東西就沒有</summary>
     static IEnumerable<Def> Defined(Stmt made, string schema)
@@ -195,7 +195,7 @@ internal sealed partial class Schemas
         var facts = new List<Fact>();
         var (db, schema, list) = (DbOf(file), SchemaOf(file), files[file]);
         void Put(bool holds, string kind, string name, string look, string value, string text = "") =>
-            facts.AddRange(new[] { new Fact("寫檔", file, kind, name, look, value, text) }.Where(_ => holds));
+            facts.AddRange(new[] { new Fact(file, kind, name, look, value, text) }.Where(_ => holds));
 
         var made = list.SelectMany(one => Defined(one, schema)).ToList();
         var cell = Cell().Match(file).Groups[1].Value;
@@ -264,7 +264,7 @@ internal sealed partial class Schemas
             }
             Put(true, "表", full, "Row-Level Security", Fact.Yes(list.Any(one => (one.W(0) == "alter") & one.Has("enable", "row", "level", "security") & one.Has(self.Name)), "有"), table.Text);
             Put(true, "表", full, "有沒有政策", Fact.Yes(list.Any(one => (one.W(0) == "create") & (one.W(1) == "policy") & one.Has(self.Name)), "有"), table.Text);
-            Put(true, "表", full, "名字是不是主題名", Rule.First(Fact.Yes(self.Name == self.Schema), "不是"), table.Text);
+            Put(true, "表", full, "在哪個 schema", self.Schema, table.Text);
             var changes = list.Any(one => (one.W(0) == "grant") & one.Has("update") & one.Has(self.Name)) & columns.Any(column => column.Name == "updated_at");
             var stamps = triggers.Any(one => one.Has("update") & (one.Text.Contains("updated_at", StringComparison.Ordinal) | Body(one).Contains("updated_at", StringComparison.Ordinal)));
             Put(true, "表", full, "改的時候寫 updated_at", Fact.Yes(!changes | stamps, "有"), table.Text);
@@ -286,14 +286,15 @@ internal sealed partial class Schemas
         }
 
         var tables = defs.Where(def => def.Kind == "表").Select(def => (def.Db, def.Schema, def.Name)).ToHashSet();
-        string Away(Stmt one, Def self) => string.Join("、", Used(one.Toks, tables, db, schema, self, file, false).Where(use => (use.Schema != self.Schema) & !use.Call).Select(use => use.Schema + "." + use.Name).Distinct());
+        string TopicOf(string name) => tables.Where(one => one.Db == db).Select(one => one.Name).Where(one => (name == one) | (name == "vw_" + one) | name.StartsWith(one + "_", StringComparison.Ordinal) | name.StartsWith("vw_" + one + "_", StringComparison.Ordinal)).MaxBy(one => one.Length) + "";
+        string Away(Stmt one, Def self) => string.Join("、", Used(one.Toks, tables, db, schema, self, file, false).Where(use => (TopicOf(self.Name).Length > 0) & (use.Name != TopicOf(self.Name)) & !use.Call).Select(use => use.Schema + "." + use.Name).Distinct());
         foreach (var view in list.Where(one => (one.W(0) == "create") & Enumerable.Range(0, 5).Contains(one.Find(0, "view"))))
             foreach (var self in Defined(view, schema))
             {
                 var (full, at) = (self.Schema + "." + self.Name, view.Find(0, "security_invoker"));
                 Put(true, "寫了 view", full, "哪一支", full, view.Text);
                 Put(true, "view", full, "security_invoker", Fact.Yes((at > 0) & (at < view.Find(0, "as")) & ((view.W(at + 1) != "=") | On.Contains(view.W(at + 2))), "有"), view.Text);
-                Put(true, "view", full, "名字是不是 vw_ 主題名", Rule.First(Fact.Yes(self.Name == "vw_" + self.Schema), "不是"), view.Text);
+                Put(true, "view", full, "名字是不是 vw_ 主題名", Rule.First(Fact.Yes(self.Name == "vw_" + TopicOf(self.Name)), "不是"), view.Text);
                 Put(true, "view", full, "說明", Said("view", full), view.Text);
                 Put(true, "view", full, "直接用別的主題的表", Away(view, self), view.Text);
             }

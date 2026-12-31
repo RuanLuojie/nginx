@@ -1,5 +1,5 @@
 {
-  "description": "wei：開對話時把 rules/ 的規則原文交給 Claude（太長時分成幾份，每個 hook 交一份），開著的對話換上新版時在下一句話交；使用者送出一句話時交最像的 3 筆 PLAN，講給他看過、還沒確定的功能叫 Claude 看這句話是不是同意，提醒 Claude 回答先檢查、改好才打出來，上一則回覆沒講到的叫它在這一則講；沒查過這個專案的 PLAN、有功能還沒定就不讓它改檔，這一輪動過程式就不讓它改 PLAN；動檔之前記下每個檔的樣子，這一輪動過的檔拿規則去比，使用者講過的規則不合就退回，其他的把那幾句交給 Claude 對；要問使用者的話，做之前先交一次管它的規則；存好草稿時寫好材料，提醒 Claude 自己撞（不開子 AI）；已經打出來的回答不叫 Claude 重貼；使用者移除 wei 時，把 Claude Code 留下的程式檔、開機啟動、資料刪掉",
+  "description": "wei：對話裡發生什麼（開對話、送出一句話、用工具前後、指令沒做成、回覆結束）就傳一筆給 wei 的服務，寫進資料庫；要交給 Claude 的規則和 PLAN、擋不擋、回什麼，由資料庫判斷。wei 自己只做資料庫做不到的：讀專案裡的檔、存草稿和材料；使用者移除 wei 時，把 Claude Code 留下的程式檔、開機啟動、資料刪掉",
   "modules": [
     "./register.tsx"
   ],
@@ -14,7 +14,7 @@
               "hook",
               "0"
             ],
-            "timeout": 15
+            "timeout": 60
           },
           {
             "type": "command",
@@ -23,7 +23,7 @@
               "hook",
               "1"
             ],
-            "timeout": 15
+            "timeout": 60
           },
           {
             "type": "command",
@@ -32,7 +32,7 @@
               "hook",
               "2"
             ],
-            "timeout": 15
+            "timeout": 60
           }
         ]
       }
@@ -47,7 +47,7 @@
               "hook",
               "0"
             ],
-            "timeout": 5
+            "timeout": 30
           },
           {
             "type": "command",
@@ -56,7 +56,7 @@
               "hook",
               "1"
             ],
-            "timeout": 5
+            "timeout": 30
           },
           {
             "type": "command",
@@ -65,7 +65,7 @@
               "hook",
               "2"
             ],
-            "timeout": 5
+            "timeout": 30
           },
           {
             "type": "command",

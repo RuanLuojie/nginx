@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 namespace Shared;
 
 /// <summary>追蹤沒做完的檢查：被停掉時下一句話能告訴使用者</summary>
-internal sealed class Undone(string folder, JsonNode? settings, Owed owed)
+internal sealed class Undone(string folder, JsonNode? settings)
 {
     /// <summary>Windows 要寫「允許刪除」，檔開著時才刪得掉；Linux 只有「不分享」才是獨占的鎖</summary>
     static FileShare Share => OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None;
@@ -31,8 +31,8 @@ internal sealed class Undone(string folder, JsonNode? settings, Owed owed)
     /// <summary>列出記號檔：資料夾還沒建時當作沒有</summary>
     string[] Marks(string pattern) => Edge.Guard(() => Directory.GetFiles(folder, pattern), []);
 
-    /// <summary>告知沒做完的檢查：讓使用者知道，正在做的不算，每件只講一次</summary>
-    public string Tell(string session)
+    /// <summary>沒做完的檢查：要告訴使用者的那一句，正在做的不算，每件只交出一次；都做完了是空的</summary>
+    public string Left(string session)
     {
         var taken = new List<string>();
         foreach (var mark in Marks(session + ".*"))
@@ -49,7 +49,7 @@ internal sealed class Undone(string folder, JsonNode? settings, Owed owed)
             }
         }
         var names = taken.Where(name => name.Length > 0).Distinct().ToList();
-        return names.Count > 0 ? owed.Ask(session, "undone", Json.Text(settings, "undone").Replace("{{names}}", string.Join("、", names))) : "";
+        return names.Count > 0 ? Json.Text(settings, "undone").Replace("{{names}}", string.Join("、", names)) : "";
     }
 
     /// <summary>對話關掉：這段對話的紀錄拿掉</summary>

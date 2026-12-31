@@ -1,0 +1,7 @@
+<linker>
+  <!-- 寫開機啟動要用的 Windows COM 介面：方法照順序對應，少一個後面的就全部對錯，所以一個都不拿掉 -->
+  <assembly fullname="System.Private.CoreLib">
+    <namespace fullname="System.Runtime.InteropServices.ComTypes" />
+  </assembly>
+  <assembly fullname="Microsoft.CSharp" />
+</linker>

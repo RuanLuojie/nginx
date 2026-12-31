@@ -3,10 +3,11 @@ using System.Text.Json.Nodes;
 
 namespace Wei;
 
-/// <summary>給 Claude 的工具：查 PLAN、改 PLAN、記下使用者同意了；都傳話給微服務</summary>
+/// <summary>給 Claude 的工具：查 PLAN 和規則、改 PLAN、記下使用者同意了；都傳話給微服務</summary>
 internal sealed class Mcp(Place? place)
 {
     private const string ProjectText = "專案資料夾的完整路徑，例：D:\\work\\shop；每個專案都要照做的寫「共用」；PLAN 裡已經有、沒有資料夾的，寫它的名稱";
+    private const string RulesName = "規則";
     private const string NameText = "功能名稱，照 search 查到的寫";
 
     /// <summary>開服務：開對話就開，使用者上次關掉的也再開起來；查的時候等它開好</summary>
@@ -125,7 +126,7 @@ internal sealed class Mcp(Place? place)
             {
                 JsonArray tools =
                 [
-                    Tool("search", "查 PLAN。改專案的檔之前做兩次：1. 只給 project：交回功能目錄，每個功能寫名稱、目的、裡面有哪些項目；這個專案的、每個專案都要照做的（共用）都在裡面；"
+                    Tool("search", "查 PLAN；project 寫「規則」是查 wei 的規則，features 寫要看哪幾條的名稱。改專案的檔之前做兩次：1. 只給 project：交回功能目錄，每個功能寫名稱、目的、裡面有哪些項目；這個專案的、每個專案都要照做的（共用）都在裡面；"
                         + "2. 給 project 和 features：照目錄挑這次要做的那個功能，交回它的全部內容，照它做。每一筆是：#編號｜專案｜功能｜項目名稱｜內容｜使用者什麼時候定的（還沒定）｜更新時間。",
                         ["project"], ("project", Text(ProjectText)), ("features", Texts("要看哪幾個功能的內容，照目錄上的名稱寫，例：[\"登入\"]；不給就是看目錄"))),
                     Tool("plan_save", "在 PLAN 新增一個功能。每一筆怎麼寫照「PLAN」那一條規則。",
@@ -135,7 +136,7 @@ internal sealed class Mcp(Place? place)
                         ["project", "name"], ("project", Text(ProjectText)), ("name", Text(NameText)), ("new_name", Text("新的功能名稱，不改就不給")), ("add", Cells("要加的", "item", "content")),
                         ("change", Cells("要改的：item 是項目名稱，from 照抄它現在的內容，content 是改成的字", "item", "from", "content")), ("delete", Cells("要拿掉的：item 和現在的 content 照抄", "item", "content"))),
                     Tool("plan_remove", "把一個功能從 PLAN 整個拿掉。使用者說不要這個功能時用。", ["project", "name"], ("project", Text(ProjectText)), ("name", Text(NameText))),
-                    Tool("plan_agree", "記下使用者同意了這幾個功能，記了才算確定、才能動工。他本人看過、這一輪回的那句話是同意時才用；他在問、說先不要就不用。他要改內容才同意的，先用 plan_edit 改好再用。",
+                    Tool("plan_agree", "記下使用者同意了這幾個功能，記了才算定、才能動工。",
                         ["project", "names"], ("project", Text(ProjectText)), ("names", Texts("他同意的功能名稱，照 search 查到的寫，例：[\"登入\"]"))),
                 ];
                 return Result(id, new JsonObject { ["tools"] = tools });
@@ -158,6 +159,14 @@ internal sealed class Mcp(Place? place)
 
                 opening.Wait();
                 place.Forget();
+                var features = Json.Texts(input, "features");
+                if (tool == "search" && Json.Text(input, "project").Trim() == RulesName)
+                {
+                    var (rules, unread) = place.Link.Ask(new JsonObject { ["ask"] = "rules", ["features"] = Json.Array(features) });
+                    var bodies = Json.List(rules).Select(rule => Json.Text(rule, "body")).ToList();
+                    return unread.Length > 0 ? Answer(false, unread) : Answer(true, features.Count > 0 ? Rule.First(string.Join("\n\n---\n\n", bodies), "沒有這一條規則：先只給 project 看有哪幾條。") : string.Join("\n", bodies.Select(body => "- " + body.Split('\n')[0])));
+                }
+
                 if (Store.Read(place) is not { } book)
                 {
                     return Answer(false, place.Failed);
@@ -172,21 +181,20 @@ internal sealed class Mcp(Place? place)
                 var name = Projects.NameOf(book, project);
                 if (tool == "search")
                 {
-                    var features = Json.Texts(input, "features");
                     if (features.Count > 0)
                     {
-                        var found = Plans.Pick(book, project, features);
-                        return Answer(true, found.Count > 0 ? string.Join("\n", found.Select(row => row.Render())) : "沒有這個功能：先只給 project 看目錄，照目錄上的名稱寫。");
+                        var (rows, unread) = place.Link.Ask(new JsonObject { ["ask"] = "pick", ["project"] = name, ["features"] = Json.Array(features) });
+                        return unread.Length > 0 ? Answer(false, unread) : Answer(true, Rule.First(string.Join("\n", Json.List(rows).Select(line => Json.Value(line, ""))), "沒有這個功能：先只給 project 看目錄，照目錄上的名稱寫。"));
                     }
 
-                    string Listed(string title, string from) => Reply.Bullets(book.Rows.Where(row => Row.Alike(row.Project, from)).GroupBy(row => row.Feature, StringComparer.OrdinalIgnoreCase).Select(feature =>
-                        $"{feature.Key}：{feature.First().Aim}{(feature.First().Settled ? "" : "（使用者還沒定）")}\n  項目：{string.Join("、", feature.Where(row => row.Item != Row.Purpose).Select(row => row.Item))}"), "") is { Length: > 0 } lines ? title + "\n" + lines : "";
+                    string Listed(string title, string from) => string.Join("\n", book.Rows.Where(row => Row.Alike(row.Project, from)).GroupBy(row => row.Feature, StringComparer.OrdinalIgnoreCase).Select(feature =>
+                        $"- {feature.Key}：{feature.First().Aim}{(feature.First().Settled ? "" : "（使用者還沒定）")}\n  項目：{string.Join("、", feature.Where(row => row.Item != Row.Purpose).Select(row => row.Item))}")) is { Length: > 0 } lines ? title + "\n" + lines : "";
                     return Answer(true, Rule.First(Reply.Joined(Listed("這個專案的功能：", name), name == Row.Everywhere ? "" : Listed("每個專案都要照做的功能（共用）：", Row.Everywhere)), "還沒有任何功能。"));
                 }
 
                 if (tool == "plan_agree")
                 {
-                    var missing = Json.Texts(input, "names").Where(wanted => Plans.Find(book, project, wanted) is null).Select(wanted => $"「{wanted}」：這個專案沒有這個功能").ToList();
+                    var missing = Json.Texts(input, "names").Where(wanted => !book.Rows.Exists(row => Row.Alike(row.Project, name) && Row.Alike(row.Feature, wanted.Trim()))).Select(wanted => $"「{wanted}」：這個專案沒有這個功能").ToList();
                     return missing.Count == 0 ? Answer(true, "收到。") : Answer(false, string.Join("\n", missing));
                 }
 

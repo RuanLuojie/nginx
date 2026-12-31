@@ -1,5 +1,5 @@
 #!/bin/sh
-# 把一個外掛在一個平台的程式編成直接能跑的一支（NativeAOT），放進指定的外掛資料夾：
+# 把一個外掛在一個平台的程式編成直接能跑的一支（怎麼編寫在它的專案檔），放進指定的外掛資料夾：
 # windows-x64 放 bin/<外掛>.exe，因為 Claude Code 在 Windows 會自己找到它；其他放 bin/<平台>/<外掛>，由 bin/<外掛> 那支腳本挑。
 # 要在那個平台自己的系統上編。用法：sh tools/program.sh <外掛> <平台> <平台在 .NET 的寫法> <外掛資料夾>
 #   例：sh tools/program.sh wei linux-musl-x64 linux-musl-x64 out/release/nginx/src/wei

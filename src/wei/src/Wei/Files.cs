@@ -4,6 +4,13 @@ using System.Text.RegularExpressions;
 
 namespace Wei;
 
+/// <summary>檔裡的一樣東西：哪個檔、哪一種、叫什麼、看什麼、值；Text 是它自己的原文，看得出這一輪有沒有動到它</summary>
+internal sealed record Fact(string File, string Kind, string Name, string Look, string Value, string Text = "")
+{
+    /// <summary>有就是這個字：條件成立才寫上去的值</summary>
+    public static string Yes(bool holds, string word = "是") => holds ? word : "";
+}
+
 /// <summary>專案裡的檔：找出要看的檔、記下它們的樣子；一個檔看路徑、設定、畫面拆成一筆一筆</summary>
 internal static partial class Files
 {
@@ -83,7 +90,7 @@ internal static partial class Files
     }
 
     /// <summary>讀檔並統一換行：比對不受系統換行影響</summary>
-    static string Text(string path) => Disk.Read(path).ReplaceLineEndings("\n");
+    static string Text(string path) => Disk.Read(path).Replace("\0", "").ReplaceLineEndings("\n");
 
     /// <summary>現在的樣子：檔名（從專案資料夾算起、用 / 隔開）→ 內容，或大小和時間</summary>
     public static Dictionary<string, string> Seen(Place place, string project) => Walk(place, new DirectoryInfo(project), true).AsParallel()
@@ -121,7 +128,7 @@ internal static partial class Files
         {
             if (holds)
             {
-                facts.Add(new Fact("寫檔", file, kind, file, look, value, at));
+                facts.Add(new Fact(file, kind, file, look, value, at));
             }
         }
 
